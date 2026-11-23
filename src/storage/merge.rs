@@ -141,16 +141,7 @@ pub fn ensure_htap_tables(pred_id: i64) -> String {
         &[],
     )
     .unwrap_or_else(|e| pgrx::error!("main BRIN index error: {e}"));
-    Spi::run_with_args(
-        &format!("CREATE INDEX IF NOT EXISTS idx_vp_{pred_id}_main_s_o ON {main} (s, o)"),
-        &[],
-    )
-    .unwrap_or_else(|e| pgrx::error!("main (s, o) B-tree index error: {e}"));
-    Spi::run_with_args(
-        &format!("CREATE INDEX IF NOT EXISTS idx_vp_{pred_id}_main_o_s ON {main} (o, s)"),
-        &[],
-    )
-    .unwrap_or_else(|e| pgrx::error!("main (o, s) B-tree index error: {e}"));
+    super::merge_migrate::ensure_main_btree_indexes(pred_id, &main, "ensure_htap");
 
     // Tombstones table — pending deletes from main.
     // Column `i` records the SID at insert time; merge_predicate matches it
@@ -428,31 +419,8 @@ pub(crate) fn merge_predicate_with_hook(pred_id: i64, after_build: impl FnOnce()
         .unwrap_or_else(|e| pgrx::error!("merge: create main_new error: {e}"));
 
     // Step 2: BRIN and dual B-tree (s, o) / (o, s) indexes on new main, built
-    // before acquiring the swap lock so SPARQL point/join lookups never fall back
-    // to full sequential scans after a fresh-table generation swap.
-    for idx in [
-        format!("_pg_ripple.idx_vp_{pred_id}_main_new_i_brin"),
-        format!("_pg_ripple.idx_vp_{pred_id}_main_new_s_o"),
-        format!("_pg_ripple.idx_vp_{pred_id}_main_new_o_s"),
-    ] {
-        Spi::run_with_args(&format!("DROP INDEX IF EXISTS {idx}"), &[])
-            .unwrap_or_else(|e| pgrx::error!("merge: drop stale main_new index error: {e}"));
-    }
-    Spi::run_with_args(
-        &format!("CREATE INDEX idx_vp_{pred_id}_main_new_i_brin ON {main_new} USING BRIN (i)"),
-        &[],
-    )
-    .unwrap_or_else(|e| pgrx::error!("merge: BRIN index on main_new error: {e}"));
-    Spi::run_with_args(
-        &format!("CREATE INDEX idx_vp_{pred_id}_main_new_s_o ON {main_new} (s, o)"),
-        &[],
-    )
-    .unwrap_or_else(|e| pgrx::error!("merge: (s, o) B-tree index on main_new error: {e}"));
-    Spi::run_with_args(
-        &format!("CREATE INDEX idx_vp_{pred_id}_main_new_o_s ON {main_new} (o, s)"),
-        &[],
-    )
-    .unwrap_or_else(|e| pgrx::error!("merge: (o, s) B-tree index on main_new error: {e}"));
+    // before acquiring the swap lock so SPARQL point/join lookups stay indexed.
+    super::merge_migrate::build_main_new_indexes(pred_id, &main_new);
 
     after_build();
 
@@ -574,27 +542,7 @@ pub(crate) fn merge_predicate_with_hook(pred_id: i64, after_build: impl FnOnce()
         .unwrap_or_else(|e| pgrx::error!("merge: drop main_old error: {e}"));
 
     // e. Rename the BRIN and B-tree indexes on the new main to canonical names.
-    //    The old indexes were dropped with main_old.
-    for (old_idx, new_idx) in [
-        (
-            format!("idx_vp_{pred_id}_main_new_i_brin"),
-            format!("idx_vp_{pred_id}_main_i_brin"),
-        ),
-        (
-            format!("idx_vp_{pred_id}_main_new_s_o"),
-            format!("idx_vp_{pred_id}_main_s_o"),
-        ),
-        (
-            format!("idx_vp_{pred_id}_main_new_o_s"),
-            format!("idx_vp_{pred_id}_main_o_s"),
-        ),
-    ] {
-        Spi::run_with_args(
-            &format!("ALTER INDEX IF EXISTS _pg_ripple.{old_idx} RENAME TO {new_idx}"),
-            &[],
-        )
-        .unwrap_or_else(|e| pgrx::warning!("merge: rename index {old_idx} error (non-fatal): {e}"));
-    }
+    super::merge_migrate::rename_main_new_indexes(pred_id);
 
     // Re-summarize BRIN index so page-range summaries are valid immediately
     // without waiting for the autovacuum BRIN worker.
