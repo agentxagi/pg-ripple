@@ -24,6 +24,10 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 - **Release builds are Linux x86_64 only.** The release workflow no longer
   builds the linux-arm64, macos-arm64 and windows-amd64 archives; supported
   platforms are Linux x86_64 with PostgreSQL 18 (and 19 when it lands).
+- **The `Performance Trend` workflow is retired.** It never passed, and its
+  pgbench scripts did not parse, so a green run measured nothing. Removed with
+  `scripts/bench_append_results.py`, which only it used; a real trend is item 12
+  in `docs/valorbrain/PENDENCIAS.md`.
 
 ### Fixed
 
