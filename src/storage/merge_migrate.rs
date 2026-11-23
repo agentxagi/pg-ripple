@@ -68,6 +68,16 @@ pub fn migrate_flat_to_htap(pred_id: i64) {
         &[],
     )
     .unwrap_or_else(|e| pgrx::error!("htap_migrate: main BRIN index error: {e}"));
+    Spi::run_with_args(
+        &format!("CREATE INDEX IF NOT EXISTS idx_vp_{pred_id}_main_s_o ON {main} (s, o)"),
+        &[],
+    )
+    .unwrap_or_else(|e| pgrx::error!("htap_migrate: main (s, o) B-tree index error: {e}"));
+    Spi::run_with_args(
+        &format!("CREATE INDEX IF NOT EXISTS idx_vp_{pred_id}_main_o_s ON {main} (o, s)"),
+        &[],
+    )
+    .unwrap_or_else(|e| pgrx::error!("htap_migrate: main (o, s) B-tree index error: {e}"));
 
     // Create empty tombstones table.
     Spi::run_with_args(
