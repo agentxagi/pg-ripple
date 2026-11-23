@@ -59,7 +59,7 @@ jobs:
             fuzz-cargo-
 
       - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz --locked
+        run: cargo install cargo-fuzz --version "=0.13.2" --locked
 
       - name: Run fuzz target
         working-directory: fuzz

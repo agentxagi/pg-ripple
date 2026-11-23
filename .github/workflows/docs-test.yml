@@ -103,11 +103,11 @@ jobs:
 
       - name: Install mdbook-admonish
         run: |
-          cargo install mdbook-admonish --locked 2>/dev/null || true
+          cargo install mdbook-admonish --version "=1.20.0" --locked 2>/dev/null || true
 
       - name: Install mdbook-linkcheck
         run: |
-          cargo install mdbook-linkcheck --locked 2>/dev/null || true
+          cargo install mdbook-linkcheck --version "=0.7.7" --locked 2>/dev/null || true
 
       - name: Build docs and check links
         run: mdbook build docs
@@ -125,10 +125,10 @@ jobs:
             | tar -xz --directory=/usr/local/bin
 
       - name: Install mdbook-linkcheck
-        run: cargo install mdbook-linkcheck --locked
+        run: cargo install mdbook-linkcheck --version "=0.7.7" --locked
 
       - name: Install mdbook-admonish
-        run: cargo install mdbook-admonish --locked
+        run: cargo install mdbook-admonish --version "=1.20.0" --locked
 
       - name: Build and check links
         run: mdbook build docs

@@ -332,7 +332,7 @@ jobs:
       # DS13-03: SBOM regeneration is a required step on every tagged release; the
       # version-check step fails the release job if SBOM version doesn't match Cargo.toml.
       - name: Install cargo-cyclonedx
-        run: cargo install cargo-cyclonedx --locked
+        run: cargo install cargo-cyclonedx --version "=0.5.10" --locked
 
       - name: Generate SBOM (CycloneDX)
         run: |
