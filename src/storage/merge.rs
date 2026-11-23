@@ -141,7 +141,7 @@ pub fn ensure_htap_tables(pred_id: i64) -> String {
         &[],
     )
     .unwrap_or_else(|e| pgrx::error!("main BRIN index error: {e}"));
-    super::merge_migrate::ensure_main_btree_indexes(pred_id, &main, "ensure_htap");
+    migrate::ensure_main_btree_indexes(pred_id, &main, "ensure_htap");
 
     // Tombstones table — pending deletes from main.
     // Column `i` records the SID at insert time; merge_predicate matches it
@@ -420,7 +420,7 @@ pub(crate) fn merge_predicate_with_hook(pred_id: i64, after_build: impl FnOnce()
 
     // Step 2: BRIN and dual B-tree (s, o) / (o, s) indexes on new main, built
     // before acquiring the swap lock so SPARQL point/join lookups stay indexed.
-    super::merge_migrate::build_main_new_indexes(pred_id, &main_new);
+    migrate::build_main_new_indexes(pred_id, &main_new);
 
     after_build();
 
@@ -542,7 +542,7 @@ pub(crate) fn merge_predicate_with_hook(pred_id: i64, after_build: impl FnOnce()
         .unwrap_or_else(|e| pgrx::error!("merge: drop main_old error: {e}"));
 
     // e. Rename the BRIN and B-tree indexes on the new main to canonical names.
-    super::merge_migrate::rename_main_new_indexes(pred_id);
+    migrate::rename_main_new_indexes(pred_id);
 
     // Re-summarize BRIN index so page-range summaries are valid immediately
     // without waiting for the autovacuum BRIN worker.
