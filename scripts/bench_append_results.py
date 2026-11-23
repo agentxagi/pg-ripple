@@ -67,3 +67,12 @@ if hybrid_tps is not None:
     with hist.open("a") as f:
         f.write(f"{date_str},{week_str},{hybrid_tps:.1f}\n")
     print(f"Hybrid search TPS: {hybrid_tps:.1f}")
+
+# The benchmark steps pipe pgbench into tee without pipefail, so a script
+# pgbench cannot run still leaves the step green. Say so in the run summary
+# instead of reporting a trend that was never measured.
+if insert_tps is None and not merge_results and hybrid_tps is None:
+    print(
+        "::warning::Performance Trend: no benchmark produced a measurement "
+        "(see the *_raw.txt artifacts); the regression gate has nothing to compare."
+    )
