@@ -41,26 +41,6 @@ O ambiente era o PG 18.6 do pgrx, com build de debug e sem preload. Os 41 testes
 
 **Para reproduzir:** repetir `sparql_federation`, junto com os testes que vêm antes dele na ordem da suíte, em laço e com `ulimit -c unlimited` no postmaster, até capturar o core. Outra opção é rodar sob valgrind ou ASan. Por enquanto, a chamada acima é o único ponto conhecido.
 
-## 3. `maybe_vacuum_dictionary` roda VACUUM por SPI
-
-Achado na revisão do #36.
-
-`maybe_vacuum_dictionary` (`src/dictionary/mod.rs:522`) roda `VACUUM ANALYZE _pg_ripple.dictionary` por `Spi::run` quando uma carga cria `pg_ripple.dict_vacuum_threshold` termos novos ou mais. Só que VACUUM não roda dentro de transação nem de função, então o PostgreSQL levanta ERROR. O `if let Err(e)` em volta só pega erro do SPI; o ERROR do PostgreSQL aborta a carga inteira.
-
-**Reprodução:** o revisor reproduziu com `pg_ripple.dict_vacuum_threshold = 10000`, que é o valor da produção. Basta uma chamada que crie 10 mil termos novos, por exemplo:
-
-```sql
-SELECT pg_ripple.load_ntriples(string_agg(
-  format('<https://v.test/s%s> <https://v.test/p> <https://v.test/o%s> .', i, i), E'\n'))
-FROM generate_series(1, 5000) AS i;
-```
-
-A carga termina em ERROR e nada é gravado.
-
-**Contorno:** `pg_ripple.dict_vacuum_threshold = 0`.
-
-**Conserto provável:** trocar o VACUUM por `ANALYZE`, que roda dentro da transação, e deixar a limpeza para o autovacuum ou para um trabalhador que rode fora de transação.
-
 ## 4. Instalação nova: o apply worker cai com FATAL por falta de `_pg_ripple.cdc_lsn_watermark`
 
 Achado na revisão do #36.
