@@ -8,6 +8,27 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 ---
 ## [Unreleased]
 
+### Security
+
+- **Dependency bumps for three RustSec advisories.** `parquet` 60.1.0 →
+  60.2.0 (RUSTSEC-2026-0595, bloom filters written in plaintext in encrypted
+  Parquet; pg_ripple builds parquet without the encryption feature), `url`
+  2.5.8 → 2.5.9 (RUSTSEC-2026-0592, stack overflow in `Url::origin()` on
+  nested `blob:` URLs) and `quinn-udp` 0.5.14 → 0.5.16 (RUSTSEC-2026-0538, in
+  the lockfile only). `chrono` is now flagged unmaintained (RUSTSEC-2026-0543)
+  with no patched release; parquet/arrow depend on it, so it is ignored in
+  `.cargo/audit.toml` with an expiry, like `serde_cbor`.
+
+### Changed
+
+- **Release builds are Linux x86_64 only.** The release workflow no longer
+  builds the linux-arm64, macos-arm64 and windows-amd64 archives; supported
+  platforms are Linux x86_64 with PostgreSQL 18 (and 19 when it lands).
+- **The `Performance Trend` workflow is retired.** It never passed, and its
+  pgbench scripts did not parse, so a green run measured nothing. Removed with
+  `scripts/bench_append_results.py`, which only it used; a real trend is item 12
+  in `docs/valorbrain/PENDENCIAS.md`.
+
 ### Fixed
 
 - **An inference pass copied into the HTAP delta the rows already merged into

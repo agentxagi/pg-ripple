@@ -1,31 +1,12 @@
 name: Setup pgrx build environment
 description: >
-  Install Rust (stable), cargo-pgrx 0.18.0, and PostgreSQL 18 build support.
-  Works on Linux (x64 + arm64), macOS (arm64), and Windows (x64).
-  On Linux/macOS, uses the system PostgreSQL packages.
-  On Windows, pgrx downloads and compiles PostgreSQL from source.
+  Install Rust (stable), cargo-pgrx 0.18.0, and PostgreSQL 18 build support
+  on Linux x86_64, the only supported platform (owner decision
+  decisao.valorbrain.forks_extensoes_plataformas), from the PGDG packages.
 
 runs:
   using: composite
   steps:
-    # ── Windows workaround ────────────────────────────────────────────────
-    # Spurious BASH_FUNC_* env vars injected by some runner steps cause
-    # dtolnay/rust-toolchain to abort with "bash function injection" errors.
-    - name: Remove spurious BASH_FUNC_ env vars (Windows)
-      if: runner.os == 'Windows'
-      shell: pwsh
-      run: |
-        $removed = @()
-        Get-ChildItem -Path Env: | Where-Object { $_.Name -like 'BASH_FUNC_*' } | ForEach-Object {
-          [Environment]::SetEnvironmentVariable($_.Name, $null, [EnvironmentVariableTarget]::Process)
-          $removed += $_.Name
-        }
-        if ($removed.Count -gt 0) {
-          Write-Host "Removed BASH_FUNC_ env vars: $($removed -join ', ')"
-        } else {
-          Write-Host "No BASH_FUNC_ env vars found"
-        }
-
     # ── Rust toolchain ────────────────────────────────────────────────────
     - name: Install Rust (stable)
       uses: dtolnay/rust-toolchain@master
@@ -63,7 +44,6 @@ runs:
       with:
         path: |
           ~/.cargo/bin/cargo-pgrx
-          ~/.cargo/bin/cargo-pgrx.exe
           ~/.cargo/.crates2.json
           ~/.cargo/.crates.toml
         key: v3-cargo-pgrx-bin-0.18.0-${{ runner.os }}-${{ runner.arch }}
@@ -86,7 +66,6 @@ runs:
     # Install PostgreSQL 18 from PGDG plus the Rust build-time dependencies
     # that pgrx/bindgen require (libclang-dev) and that pg_ripple needs (libssl-dev).
     - name: Install PostgreSQL 18 (Linux)
-      if: runner.os == 'Linux'
       shell: bash
       run: |
         # Remove Microsoft APT sources that intermittently return 403 on
@@ -112,18 +91,6 @@ runs:
 
         echo "/usr/lib/postgresql/18/bin" >> "$GITHUB_PATH"
 
-    # ── PostgreSQL 18 (macOS) ─────────────────────────────────────────────
-    - name: Install PostgreSQL 18 (macOS)
-      if: runner.os == 'macOS'
-      shell: bash
-      run: |
-        brew install --quiet postgresql@18 || true
-        PG_PREFIX="$(brew --prefix postgresql@18)"
-        echo "${PG_PREFIX}/bin" >> "$GITHUB_PATH"
-
-    # Windows: no system pg_config needed — pgrx init uses 'download' mode
-    # which compiles PostgreSQL from source inside ~/.pgrx (cached above).
-
     # ── cargo-pgrx ────────────────────────────────────────────────────────
     - name: Install cargo-pgrx 0.18.0
       shell: bash
@@ -140,14 +107,10 @@ runs:
       if: steps.cache-pgrx-home.outputs.cache-hit != 'true'
       shell: bash
       run: |
-        if [ "${{ runner.os }}" = "Windows" ]; then
-          cargo pgrx init --pg18 download
-        else
-          PG_CONFIG_PATH="$(which pg_config)"
-          echo "Using pg_config: ${PG_CONFIG_PATH}"
-          "${PG_CONFIG_PATH}" --version
-          cargo pgrx init --pg18 "${PG_CONFIG_PATH}"
-        fi
+        PG_CONFIG_PATH="$(which pg_config)"
+        echo "Using pg_config: ${PG_CONFIG_PATH}"
+        "${PG_CONFIG_PATH}" --version
+        cargo pgrx init --pg18 "${PG_CONFIG_PATH}"
 
     - name: Add pgrx-managed PostgreSQL binaries to PATH
       shell: bash

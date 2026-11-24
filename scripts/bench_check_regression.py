@@ -1,6 +1,6 @@
 """Regression gate: fail if any benchmark metric drops >10% vs rolling 4-week avg.
 
-Used by .github/workflows/performance_trend.yml.
+Used by .github/workflows/benchmark.yml.
 """
 import sys
 import pathlib
