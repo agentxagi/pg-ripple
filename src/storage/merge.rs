@@ -141,6 +141,7 @@ pub fn ensure_htap_tables(pred_id: i64) -> String {
         &[],
     )
     .unwrap_or_else(|e| pgrx::error!("main BRIN index error: {e}"));
+    migrate::ensure_main_btree_indexes(pred_id, &main, "ensure_htap");
 
     // Tombstones table — pending deletes from main.
     // Column `i` records the SID at insert time; merge_predicate matches it
@@ -417,19 +418,9 @@ pub(crate) fn merge_predicate_with_hook(pred_id: i64, after_build: impl FnOnce()
     Spi::run_with_args(&create_sql, &[])
         .unwrap_or_else(|e| pgrx::error!("merge: create main_new error: {e}"));
 
-    // Step 2: BRIN index on new main (effective because rows arrive in SID (i) order —
-    // monotonically increasing, giving BRIN strong correlation on the i column).
-    // Drop any stale index from a previous merge cycle.
-    Spi::run_with_args(
-        &format!("DROP INDEX IF EXISTS _pg_ripple.idx_vp_{pred_id}_main_new_i_brin"),
-        &[],
-    )
-    .unwrap_or_else(|e| pgrx::error!("merge: drop stale BRIN index error: {e}"));
-    Spi::run_with_args(
-        &format!("CREATE INDEX idx_vp_{pred_id}_main_new_i_brin ON {main_new} USING BRIN (i)"),
-        &[],
-    )
-    .unwrap_or_else(|e| pgrx::error!("merge: BRIN index on main_new error: {e}"));
+    // Step 2: BRIN and dual B-tree (s, o) / (o, s) indexes on new main, built
+    // before acquiring the swap lock so SPARQL point/join lookups stay indexed.
+    migrate::build_main_new_indexes(pred_id, &main_new);
 
     after_build();
 
@@ -550,17 +541,8 @@ pub(crate) fn merge_predicate_with_hook(pred_id: i64, after_build: impl FnOnce()
     Spi::run_with_args(&format!("DROP TABLE IF EXISTS {main_old}"), &[])
         .unwrap_or_else(|e| pgrx::error!("merge: drop main_old error: {e}"));
 
-    // e. Rename the BRIN index on the new main to the canonical name.
-    //    The old index was dropped with main_old; the new one was created as
-    //    idx_vp_{pred_id}_main_new_i_brin and needs to be renamed.
-    Spi::run_with_args(
-        &format!(
-            "ALTER INDEX IF EXISTS _pg_ripple.idx_vp_{pred_id}_main_new_i_brin \
-             RENAME TO idx_vp_{pred_id}_main_i_brin"
-        ),
-        &[],
-    )
-    .unwrap_or_else(|e| pgrx::warning!("merge: rename BRIN index error (non-fatal): {e}"));
+    // e. Rename the BRIN and B-tree indexes on the new main to canonical names.
+    migrate::rename_main_new_indexes(pred_id);
 
     // Re-summarize BRIN index so page-range summaries are valid immediately
     // without waiting for the autovacuum BRIN worker.

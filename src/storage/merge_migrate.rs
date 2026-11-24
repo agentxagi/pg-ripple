@@ -68,6 +68,7 @@ pub fn migrate_flat_to_htap(pred_id: i64) {
         &[],
     )
     .unwrap_or_else(|e| pgrx::error!("htap_migrate: main BRIN index error: {e}"));
+    ensure_main_btree_indexes(pred_id, &main, "htap_migrate");
 
     // Create empty tombstones table.
     Spi::run_with_args(
@@ -122,4 +123,69 @@ pub fn migrate_flat_to_htap(pred_id: i64) {
         .unwrap_or_else(|e| pgrx::error!("htap_migrate: set maintenance_mode error: {e}"));
     Spi::run_with_args(&format!("DROP TABLE IF EXISTS {backup}"), &[])
         .unwrap_or_else(|e| pgrx::error!("htap_migrate: drop backup error: {e}"));
+}
+
+/// Ensure canonical `(s, o)` and `(o, s)` B-tree indexes exist on `_pg_ripple.vp_{pred_id}_main`.
+pub fn ensure_main_btree_indexes(pred_id: i64, main: &str, ctx: &str) {
+    Spi::run_with_args(
+        &format!("CREATE INDEX IF NOT EXISTS idx_vp_{pred_id}_main_s_o ON {main} (s, o)"),
+        &[],
+    )
+    .unwrap_or_else(|e| pgrx::error!("{ctx}: main (s, o) B-tree index error: {e}"));
+    Spi::run_with_args(
+        &format!("CREATE INDEX IF NOT EXISTS idx_vp_{pred_id}_main_o_s ON {main} (o, s)"),
+        &[],
+    )
+    .unwrap_or_else(|e| pgrx::error!("{ctx}: main (o, s) B-tree index error: {e}"));
+}
+
+/// Build BRIN and `(s, o)` / `(o, s)` B-tree indexes on `vp_{pred_id}_main_new` before swap lock.
+pub fn build_main_new_indexes(pred_id: i64, main_new: &str) {
+    for idx in [
+        format!("_pg_ripple.idx_vp_{pred_id}_main_new_i_brin"),
+        format!("_pg_ripple.idx_vp_{pred_id}_main_new_s_o"),
+        format!("_pg_ripple.idx_vp_{pred_id}_main_new_o_s"),
+    ] {
+        Spi::run_with_args(&format!("DROP INDEX IF EXISTS {idx}"), &[])
+            .unwrap_or_else(|e| pgrx::error!("merge: drop stale main_new index error: {e}"));
+    }
+    Spi::run_with_args(
+        &format!("CREATE INDEX idx_vp_{pred_id}_main_new_i_brin ON {main_new} USING BRIN (i)"),
+        &[],
+    )
+    .unwrap_or_else(|e| pgrx::error!("merge: BRIN index on main_new error: {e}"));
+    Spi::run_with_args(
+        &format!("CREATE INDEX idx_vp_{pred_id}_main_new_s_o ON {main_new} (s, o)"),
+        &[],
+    )
+    .unwrap_or_else(|e| pgrx::error!("merge: (s, o) B-tree index on main_new error: {e}"));
+    Spi::run_with_args(
+        &format!("CREATE INDEX idx_vp_{pred_id}_main_new_o_s ON {main_new} (o, s)"),
+        &[],
+    )
+    .unwrap_or_else(|e| pgrx::error!("merge: (o, s) B-tree index on main_new error: {e}"));
+}
+
+/// Rename `main_new` indexes to canonical `vp_{pred_id}_main` names after atomic swap.
+pub fn rename_main_new_indexes(pred_id: i64) {
+    for (old_idx, new_idx) in [
+        (
+            format!("idx_vp_{pred_id}_main_new_i_brin"),
+            format!("idx_vp_{pred_id}_main_i_brin"),
+        ),
+        (
+            format!("idx_vp_{pred_id}_main_new_s_o"),
+            format!("idx_vp_{pred_id}_main_s_o"),
+        ),
+        (
+            format!("idx_vp_{pred_id}_main_new_o_s"),
+            format!("idx_vp_{pred_id}_main_o_s"),
+        ),
+    ] {
+        Spi::run_with_args(
+            &format!("ALTER INDEX IF EXISTS _pg_ripple.{old_idx} RENAME TO {new_idx}"),
+            &[],
+        )
+        .unwrap_or_else(|e| pgrx::warning!("merge: rename index {old_idx} error (non-fatal): {e}"));
+    }
 }
