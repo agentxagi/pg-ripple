@@ -502,25 +502,35 @@ pub fn encode_batch(terms_and_kinds: &[(&str, i16)]) -> Vec<i64> {
         .collect()
 }
 
-/// After a bulk encode, run `VACUUM ANALYZE _pg_ripple.dictionary` if the
-/// number of new terms exceeds `pg_ripple.dict_vacuum_threshold`.
+/// After a bulk encode, run `ANALYZE _pg_ripple.dictionary` if the number of
+/// new terms reaches `pg_ripple.dict_vacuum_threshold`.
 ///
 /// Called by the bulk loader after `encode_batch` to keep planner statistics
 /// fresh without waiting for the autovacuum daemon. (M15-07, v0.95.0)
-pub(crate) fn maybe_vacuum_dictionary(new_terms: usize) {
+///
+/// Until 0.141.0 this ran `VACUUM ANALYZE`. VACUUM cannot run inside a
+/// function or a transaction block, and every caller here is one
+/// (`pg_ripple.load_ntriples()`), so the statement raised an ERROR, which is
+/// not a `Result::Err` of `Spi::run`: it aborted the caller's transaction and
+/// rolled the whole load back. With the default threshold (10000 terms, three
+/// per triple) any `load_ntriples` of 3334 triples or more failed. ANALYZE runs
+/// inside a transaction and refreshes the statistics, which is the purpose;
+/// a bulk insert leaves no dead tuples for VACUUM to reclaim, and autovacuum
+/// still visits the table.
+pub(crate) fn maybe_analyze_dictionary(new_terms: usize) {
     let threshold = crate::gucs::storage::DICT_VACUUM_THRESHOLD.get();
     if threshold <= 0 {
-        return; // VACUUM disabled by GUC.
+        return; // Disabled by GUC.
     }
     if new_terms < threshold as usize {
         return;
     }
     pgrx::debug1!(
         "dict_vacuum_threshold reached ({new_terms} new terms ≥ {threshold}): \
-         running VACUUM ANALYZE _pg_ripple.dictionary"
+         running ANALYZE _pg_ripple.dictionary"
     );
-    if let Err(e) = pgrx::Spi::run("VACUUM ANALYZE _pg_ripple.dictionary") {
-        pgrx::warning!("dictionary VACUUM ANALYZE failed (non-fatal): {e}");
+    if let Err(e) = pgrx::Spi::run("ANALYZE _pg_ripple.dictionary") {
+        pgrx::warning!("dictionary ANALYZE failed (non-fatal): {e}");
     }
 }
 

@@ -31,6 +31,15 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 
 ### Fixed
 
+- **`load_ntriples` of 3,334 triples or more failed and rolled back.** After
+  a large load the bulk loader ran `VACUUM ANALYZE _pg_ripple.dictionary`
+  through SPI once `pg_ripple.dict_vacuum_threshold` new terms (default
+  10,000, three per triple) were reached. VACUUM cannot run inside a function,
+  so PostgreSQL raised an ERROR that aborted the load (the `Err` branch meant
+  to make it non-fatal never ran). It now runs `ANALYZE`, which refreshes the
+  planner statistics inside the transaction; a bulk insert leaves no dead
+  tuples for VACUUM, and autovacuum still visits the table. The GUC keeps its
+  name. Removed item 3 of `docs/valorbrain/PENDENCIAS.md`.
 - **An inference pass copied into the HTAP delta the rows already merged into
   main.** The plain path (`infer`, rows with `source = 1`) and the semi-naive
   materialisation insert into `vp_{id}_delta` with `ON CONFLICT DO NOTHING`,
