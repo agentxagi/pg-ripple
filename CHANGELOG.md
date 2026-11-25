@@ -31,6 +31,16 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 
 ### Fixed
 
+- **The `v0147d_datalog_closure_cyclic` test failed on a second run in the same
+  database.** Its expected output pins `duplicates = 250` for the plain-path
+  copies (`dep_p`, `cause_p`, `runs_p`, `indirect_p`), which only exist while a
+  predicate has no dedicated table yet (the plain path then copies the asserted
+  rows, still in `vp_rare`, into the new table as inferred). A second run found
+  the first run's tables and counted none. The test now gives those four
+  predicates a per-run IRI suffix (`\gset`), stripped again wherever predicates
+  are read back, so every run starts from the same state and the expected
+  output is unchanged apart from the echoed statements. Removed item 9 of
+  `docs/valorbrain/PENDENCIAS.md`.
 - **A manual `compact()` and the merge worker could deadlock with each other.**
   Both run one transaction that takes ACCESS EXCLUSIVE on the view of every
   predicate it merges, held to commit, and then reads the views of all

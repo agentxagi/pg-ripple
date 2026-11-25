@@ -58,12 +58,6 @@ Achado na revisão do #37. Não foi reproduzido.
 
 O caminho de retração do CONSTRUCT grava em `vp_{id}_tombstones` sem chamar `rebuild_htap_view`. Se o predicado estava sem tombstones, a view fica na forma sem o `LEFT JOIN` e continua devolvendo a linha apagada. Isso quebra a premissa do anti-join do #37 quando o mesmo predicado é alvo de CONSTRUCT e cabeça de regra Datalog: a passada pula uma linha que deveria rederivar.
 
-## 9. O `v0147d` não roda duas vezes no mesmo banco
-
-Achado na revisão do #37.
-
-Na suíte, cada teste roda uma vez num banco novo, então nada quebra hoje. Mas, ao contrário do `v0147g` e do `v0147h`, o `v0147d` não passa numa segunda rodada no mesmo banco, o que atrapalha quem repete o teste para medir. A causa não foi investigada.
-
 ## 10. Depois de um restart, delta não vazio só é mergeado quando chega uma escrita nova
 
 Visto na segunda janela de módulos (12/11/2026, main 68011562).
