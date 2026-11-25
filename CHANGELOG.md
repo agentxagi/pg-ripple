@@ -8,6 +8,16 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 ---
 ## [Unreleased]
 
+### Changed
+
+- **Repository metadata points to `agentxagi/pg-ripple`.** The CI, release and
+  DeepWiki badges, the clone URL in the README and the `repository` field of
+  both crates still named `trickle-labs/pg-ripple`, which this line left on
+  2026-10-04 (ADR-001; upstream quiet since 2026-09-01, its W3C SPARQL fixes
+  ported in 0.140.0). The README now says so up front, with the credit the
+  Apache-2.0 license asks for. `pg_trickle` links stay: it is a separate
+  companion extension.
+
 ## [0.141.1]
 
 Fresh installs create `_pg_ripple.cdc_lsn_watermark`, so the logical apply

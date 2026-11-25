@@ -1,7 +1,7 @@
 # pg-ripple
 
-[![CI](https://github.com/trickle-labs/pg-ripple/actions/workflows/ci.yml/badge.svg)](https://github.com/trickle-labs/pg-ripple/actions/workflows/ci.yml)
-[![Release](https://github.com/trickle-labs/pg-ripple/actions/workflows/release.yml/badge.svg)](https://github.com/trickle-labs/pg-ripple/actions/workflows/release.yml)
+[![CI](https://github.com/agentxagi/pg-ripple/actions/workflows/ci.yml/badge.svg)](https://github.com/agentxagi/pg-ripple/actions/workflows/ci.yml)
+[![Release](https://github.com/agentxagi/pg-ripple/actions/workflows/release.yml/badge.svg)](https://github.com/agentxagi/pg-ripple/actions/workflows/release.yml)
 [![Roadmap](https://img.shields.io/badge/Roadmap-view-informational)](ROADMAP.md)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 [![PostgreSQL 18](https://img.shields.io/badge/PostgreSQL-18-blue?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
@@ -11,7 +11,15 @@
 [![Jena conformance](https://img.shields.io/badge/Jena-%E2%89%A595%25%20pass-brightgreen)](docs/src/reference/jena-results.md)
 [![OWL 2 RL conformance](https://img.shields.io/badge/OWL%202%20RL-%E2%89%A595%25%20pass-brightgreen)](docs/src/reference/owl2rl-results.md)
 [![PPRL](https://img.shields.io/badge/PPRL-CLK%20%2B%20DP-purple)](docs/src/cookbook/pprl.md)
-[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/trickle-labs/pg-ripple)
+[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/agentxagi/pg-ripple)
+
+> **This is the ValorBrain line of pg_ripple**, maintained by Valor Digital as an
+> independent project since 2026-10-04 ([ADR-001](docs/adr/ADR-001-fork-independence-trickle-labs.md)).
+> It started as a fork of [trickle-labs/pg-ripple](https://github.com/trickle-labs/pg-ripple)
+> (Apache-2.0, see [LICENSE](LICENSE)); the lines diverged on 2026-05-26 and the
+> version numbers here (0.140.0 onward) are our own. Supported platform: Linux
+> x86_64 with PostgreSQL 18 (and 19 when it lands). Known open defects live in
+> [docs/valorbrain/PENDENCIAS.md](docs/valorbrain/PENDENCIAS.md).
 
 **A knowledge graph engine built into PostgreSQL.**
 
@@ -358,7 +366,7 @@ The table below shows which pg_ripple features require pg_trickle and which ship
 ### Build and install
 
 ```bash
-git clone https://github.com/trickle-labs/pg-ripple.git
+git clone https://github.com/agentxagi/pg-ripple.git
 cd pg-ripple
 
 # Initialise pgrx for PostgreSQL 18 — on a machine that ALSO runs a production

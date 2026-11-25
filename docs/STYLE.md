@@ -124,7 +124,7 @@ Do not use `> **Warning:**` or `> **Note:**` raw blockquotes when
 - Use relative links between pages in `docs/src/`.
 - Do not use relative paths from `docs/src/` to top-level `blog/` or `plans/`
   directories — use absolute GitHub URLs instead:
-  `https://github.com/trickle-labs/pg-ripple/blob/main/blog/pagerank.md`
+  `https://github.com/agentxagi/pg-ripple/blob/main/blog/pagerank.md`
 - External links are checked only in scheduled CI, not on every PR.
 
 ---
