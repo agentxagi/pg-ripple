@@ -52,12 +52,6 @@ Visto ao escrever o `v0147h` (#37).
 
 **Reprodução:** carregar triplas num grafo, rodar `compact()`, depois `drop_graph` duas vezes e `compact()`. O main continua com as linhas, `vp_{id}_tombstones` fica com o dobro e o `compact()` não as aplica.
 
-## 6. `construct_rules/retract.rs:77` grava tombstone sem reconstruir a view
-
-Achado na revisão do #37. Não foi reproduzido.
-
-O caminho de retração do CONSTRUCT grava em `vp_{id}_tombstones` sem chamar `rebuild_htap_view`. Se o predicado estava sem tombstones, a view fica na forma sem o `LEFT JOIN` e continua devolvendo a linha apagada. Isso quebra a premissa do anti-join do #37 quando o mesmo predicado é alvo de CONSTRUCT e cabeça de regra Datalog: a passada pula uma linha que deveria rederivar.
-
 ## 9. O `v0147d` não roda duas vezes no mesmo banco
 
 Achado na revisão do #37.

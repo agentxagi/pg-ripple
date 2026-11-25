@@ -31,6 +31,18 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 
 ### Fixed
 
+- **Dropping a CONSTRUCT rule left its rows visible in a promoted predicate.**
+  `retract_exclusive_triples` (used by `drop_construct_rule`,
+  `refresh_construct_rule` and the source-graph delete hook) tombstones the
+  rows a rule owns in `vp_{id}_main`, but never updated `tombstone_count` or
+  the view. A predicate whose last merge left no tombstones has the
+  tombstone-skip view (no `LEFT JOIN` on the tombstones table), so the view
+  kept returning the retracted rows, and a Datalog rule over the same head
+  skipped rows it should have rederived. The retraction now counts the
+  tombstones it adds and, on the 0 to n transition, rebuilds the view in the
+  tombstone-aware form, as `delete_triple` and the graph deletes already do.
+  Test: `construct_retract_htap_view`. Removed item 6 of
+  `docs/valorbrain/PENDENCIAS.md`.
 - **A manual `compact()` and the merge worker could deadlock with each other.**
   Both run one transaction that takes ACCESS EXCLUSIVE on the view of every
   predicate it merges, held to commit, and then reads the views of all
