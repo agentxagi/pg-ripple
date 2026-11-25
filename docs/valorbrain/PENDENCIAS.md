@@ -43,15 +43,6 @@ CREATE TABLE IF NOT EXISTS _pg_ripple.cdc_lsn_watermark (
 
 **Conserto provável:** criar a tabela no SQL de instalação (`extension_sql!`) e também numa migração idempotente, para quem instalou direto numa versão que não tem a tabela.
 
-## 5. Tombstone de predicado que só teve delete nunca é aplicado; `drop_graph` repetido dobra tombstones
-
-Visto ao escrever o `v0147h` (#37).
-
-- `merge_all` (`src/storage/merge.rs:802`) só faz merge de predicado com linha no delta. Um predicado que só recebeu deletes fica com os tombstones e com as linhas mortas no main até a próxima inserção; a view continua na forma com `LEFT JOIN` nos tombstones.
-- Um segundo `drop_graph` do mesmo grafo grava tombstone de novo para as linhas já marcadas: no teste, 930 tombstones para 465 linhas.
-
-**Reprodução:** carregar triplas num grafo, rodar `compact()`, depois `drop_graph` duas vezes e `compact()`. O main continua com as linhas, `vp_{id}_tombstones` fica com o dobro e o `compact()` não as aplica.
-
 ## 6. `construct_rules/retract.rs:77` grava tombstone sem reconstruir a view
 
 Achado na revisão do #37. Não foi reproduzido.

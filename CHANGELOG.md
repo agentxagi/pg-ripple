@@ -31,6 +31,21 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 
 ### Fixed
 
+- **`compact()` never applied the tombstones of a predicate that only received
+  deletes, and a repeated `drop_graph` doubled them.** `merge_all` merged only
+  predicates with rows in the delta, so a predicate whose last change was a
+  delete kept its tombstones, and the dead rows in `vp_{id}_main`, until the
+  next insert; it now also merges predicates that have tombstones (the
+  background worker keeps its own threshold on the delta). `drop_graph` and
+  `clear_graph_by_id` inserted a tombstone for every main row of the graph on
+  every call: the tombstone index is not unique, so `ON CONFLICT DO NOTHING`
+  never fired, and a second call counted the rows as deleted again and lowered
+  `triple_count` once more (465 rows, 930 tombstones on one test). Rows already
+  tombstoned are skipped now. Test: `storage_tombstone_only_compact`; the
+  cleanup section of `v0145_dedup_main_tombstones`, which documented the old
+  "pending until the next insert" behaviour, now expects `compact()` to apply
+  them. Removed
+  item 5 of `docs/valorbrain/PENDENCIAS.md`.
 - **A manual `compact()` and the merge worker could deadlock with each other.**
   Both run one transaction that takes ACCESS EXCLUSIVE on the view of every
   predicate it merges, held to commit, and then reads the views of all
