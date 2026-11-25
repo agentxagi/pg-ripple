@@ -2,31 +2,6 @@
 
 Defeitos que já existiam antes dos PRs #35 e #36 e que os revisores desses PRs encontraram em 11 e 12/11/2026. Ficam registrados aqui porque o fork não tem issues. Cada item também tem um ticket de feedback no ValorBrain. Quando um item for corrigido, o PR do conserto apaga a seção dele.
 
-## 1. Deadlock entre `compact()` manual e o merge do trabalhador
-
-Achado na revisão do #36.
-
-**Reprodução** (sonda `stress.sh` do revisor, PG 18.6 com `shared_preload_libraries = pg_ripple`):
-- configuração: `pg_ripple.merge_threshold = 10`, `pg_ripple.merge_interval_secs = 1`, `pg_ripple.worker_database` apontando para o banco do teste e `deadlock_timeout = 1s`;
-- dados: 3 predicados com 300 triplas cada, promovidos (`SET pg_ripple.vp_promotion_threshold = 100`, `SELECT pg_ripple.promote_rare_predicates()`);
-- carga: por 45 s, ao mesmo tempo, `SELECT pg_ripple.compact()` a cada 1,3 s e um escritor com `pg_ripple.insert_triple(...)` a cada 20 ms.
-
-**Resultado:** de 1 a 3 deadlocks por rodada de 45 s:
-- no 46ca4b83, 1 na `compact()`;
-- no 725d62c2, 2 na `compact()` e 1 no trabalhador;
-- numa rodada de 30 s, o trabalhador ainda teve 1 lock timeout.
-
-```
-ERROR:  deadlock detected
-DETAIL:  Process 1578464 waits for AccessShareLock on relation 18221 of database 5; blocked by process 1576725.
-        Process 1576725 waits for AccessShareLock on relation 18311 of database 5; blocked by process 1578464.
-LOG:  pg_ripple merge worker: merge cycle panicked (1): [16908292] deadlock detected
-```
-
-No fim não sobra divergência: os padrões conferem com as tabelas VP, e o trabalhador volta no ciclo seguinte. Quem sai perdendo é a `compact()` do usuário, que termina em ERROR.
-
-**Hipótese (não confirmada):** duas fusões rodam ao mesmo tempo, a da `compact()` e a do trabalhador. Cada uma segura uma trava forte nas tabelas de um predicado e espera AccessShare nas de outro: na troca do main, ou na leitura de todas as VP feita pelo rebuild dos padrões. O conserto provável é serializar a fusão da `compact()` e o ciclo do trabalhador com a mesma trava consultiva, ou travar as VP sempre na mesma ordem.
-
 ## 2. Segfault intermitente em `sparql_federation` (`register_endpoint`)
 
 Achado na revisão do #35.

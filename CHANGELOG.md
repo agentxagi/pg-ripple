@@ -31,6 +31,21 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 
 ### Fixed
 
+- **A manual `compact()` and the merge worker could deadlock with each other.**
+  Both run one transaction that takes ACCESS EXCLUSIVE on the view of every
+  predicate it merges, held to commit, and then reads the views of all
+  predicates to rebuild the subject and object patterns; one holding predicate A
+  and waiting for B while the other holds B and waits for A is a deadlock. The
+  user's `compact()` ended in ERROR (`deadlock detected`, or `merge: could not
+  lock … within 5000 ms` when the worker was the one polling for the lock) and
+  the worker's cycle panicked. `compact()` now takes a two-int advisory lock
+  exclusively, and the worker's cycle takes it shared with
+  `pg_try_advisory_xact_lock_shared` and skips itself, with a log line, while a
+  `compact()` holds it: the worker never blocks, workers still merge side by
+  side, and two concurrent `compact()` calls queue instead of deadlocking.
+  Test: `tests/test_compact_merge_deadlock.sh` (a cluster with `pg_ripple`
+  preloaded, a writer and `compact()` for 45 s), run by CI. Removed item 1 of
+  `docs/valorbrain/PENDENCIAS.md`.
 - **The merge worker panicked every cycle without the ER monitoring tables.**
   `er_monitoring_prune` runs on every cycle of worker 0 and deleted from
   `_pg_ripple.er_unresolved_entities`, `er_cluster_sizes` and
