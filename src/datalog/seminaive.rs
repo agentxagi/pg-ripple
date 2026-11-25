@@ -35,7 +35,8 @@ use var_pred::run_var_pred_rule;
 /// returns (main minus tombstones, plus delta) are skipped: otherwise every pass
 /// after a merge copied the merged rows back and counted them as derived.
 pub(crate) fn materialise_derived_rows(pred_id: i64, delta_table: &str) -> i64 {
-    let cnt = if super::compiler::has_dedicated_vp(pred_id) {
+    let dedicated = super::compiler::has_dedicated_vp(pred_id);
+    let cnt = if dedicated {
         Spi::get_one::<i64>(&format!(
             "WITH ins AS ( \
                INSERT INTO _pg_ripple.vp_{pred_id}_delta (s, o, g, source) \
@@ -58,6 +59,11 @@ pub(crate) fn materialise_derived_rows(pred_id: i64, delta_table: &str) -> i64 {
         .unwrap_or(None)
         .unwrap_or(0)
     };
+    if cnt > 0 && dedicated {
+        // The rows sit in vp_{id}_delta: the merge worker skips its cycle while
+        // the shared counter says every delta is empty (item 10).
+        crate::shmem::record_delta_inserts(cnt);
+    }
     if cnt > 0 {
         Spi::run_with_args(
             "INSERT INTO _pg_ripple.predicates (id, table_oid, triple_count) \
@@ -72,6 +78,22 @@ pub(crate) fn materialise_derived_rows(pred_id: i64, delta_table: &str) -> i64 {
         .unwrap_or_else(|e| pgrx::log!("datalog cleanup: {e}"));
     }
     cnt
+}
+
+/// Run one compiled rule `INSERT` (the target is the head predicate's HTAP
+/// delta) and add the rows it wrote to the shared delta counter.
+///
+/// The merge worker skips a cycle while `shmem::delta_is_empty()`, and the
+/// counter only moved for `insert_triple` and the bulk loaders: a delta that
+/// grew by inference was not merged until some counted write arrived (item 10).
+/// SPI reports the rows processed for a single statement, so rule statements
+/// run one at a time.
+pub(crate) fn run_rule_insert(sql: &str) -> Result<(), pgrx::spi::SpiError> {
+    let rows = Spi::connect_mut(|client| client.update(sql, None, &[]).map(|t| t.len()))?;
+    if rows > 0 {
+        crate::shmem::record_delta_inserts(rows as i64);
+    }
+    Ok(())
 }
 
 /// Remove eliminated rules, dropping exactly one rule instance per returned
@@ -552,18 +574,10 @@ pub fn run_inference(rule_set_name: &str) -> i64 {
         if batch.is_empty() {
             return;
         }
-        let combined = batch.join("; ");
-        match Spi::run(&combined) {
-            Ok(()) => *derived += batch.len() as i64,
-            Err(e) => {
-                // Fall back to individual execution on batch error.
-                for sql in batch.iter() {
-                    match Spi::run_with_args(sql, &[]) {
-                        Ok(()) => *derived += 1,
-                        Err(e2) => pgrx::warning!("inference SQL error: {e2}: SQL={sql}"),
-                    }
-                }
-                let _ = e; // suppress unused-variable warning
+        for sql in batch.iter() {
+            match run_rule_insert(sql) {
+                Ok(()) => *derived += 1,
+                Err(e) => pgrx::warning!("inference SQL error: {e}: SQL={sql}"),
             }
         }
         batch.clear();
