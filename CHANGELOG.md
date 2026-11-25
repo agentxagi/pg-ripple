@@ -31,6 +31,25 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 
 ### Fixed
 
+- **After a restart, a delta that already held rows was merged only when a new
+  write arrived.** The merge worker skips its cycle while the shared-memory
+  counter of unmerged delta rows is zero. The counter is zero after every
+  restart whatever the delta tables hold, and only `insert_triple` and the
+  bulk loaders moved it, so a delta that was already above `merge_threshold`
+  (or that grew by inference) waited for some counted write; production,
+  12/11/2026: 41,259 rows in one delta sat unmerged until 22 triples arrived.
+  Two changes: the first cycle after the worker starts, and the first one after
+  a SIGHUP (`ALTER SYSTEM` plus reload, or a write batch that pokes the worker),
+  evaluate every delta whatever the counter says; and inference (`infer`,
+  `infer_with_stats`, `infer_goal`, the well-founded and magic-set paths, and
+  variable-predicate rules) now adds the rows it writes to a predicate's delta
+  to the counter. The plain path runs its rule statements one at a time now,
+  because SPI reports the row count of a single statement. Test:
+  `tests/test_merge_worker_restart.sh` (a cluster with `pg_ripple` preloaded:
+  SIGHUP, restart, plain and semi-naive inference), run by CI. Removed items 10
+  and 11 of `docs/valorbrain/PENDENCIAS.md`: the window script no longer needs
+  a precondition on `unmerged_delta_rows`, because a SIGHUP makes the worker
+  evaluate the deltas.
 - **A manual `compact()` and the merge worker could deadlock with each other.**
   Both run one transaction that takes ACCESS EXCLUSIVE on the view of every
   predicate it merges, held to commit, and then reads the views of all

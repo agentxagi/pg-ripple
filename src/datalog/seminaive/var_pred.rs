@@ -209,7 +209,7 @@ pub(super) fn run_var_pred_rule(rule: &Rule) -> i64 {
         match compile_rule_set(std::slice::from_ref(&specialized)) {
             Ok(sqls) => {
                 for sql in &sqls {
-                    match Spi::run_with_args(sql, &[]) {
+                    match super::run_rule_insert(sql) {
                         Ok(()) => total += 1,
                         Err(e) => pgrx::warning!("var_pred_rule SQL error: {e}"),
                     }
