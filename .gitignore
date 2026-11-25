@@ -24,3 +24,6 @@ cargo_check_output.txt
 build_output.txt
 regression.diffs
 sbom_diff.md
+
+# Agent runtime state (never commit)
+/.omc/state/
