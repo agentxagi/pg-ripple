@@ -83,12 +83,6 @@ Achado na revisão do #37. Não foi reproduzido.
 
 O caminho de retração do CONSTRUCT grava em `vp_{id}_tombstones` sem chamar `rebuild_htap_view`. Se o predicado estava sem tombstones, a view fica na forma sem o `LEFT JOIN` e continua devolvendo a linha apagada. Isso quebra a premissa do anti-join do #37 quando o mesmo predicado é alvo de CONSTRUCT e cabeça de regra Datalog: a passada pula uma linha que deveria rederivar.
 
-## 7. `er_monitoring_prune` usa `.ok()`, mas o erro do PostgreSQL vira panic
-
-Achado na revisão do #36 (P1). A produção tem as tabelas e não é afetada.
-
-Em `src/er_monitoring.rs:139-165`: sem a tabela `_pg_ripple.er_unresolved_entities`, que só `enable_er_monitoring()` cria, o ciclo do trabalhador 0 termina em panic logo depois do merge, em todo ciclo, e o trabalhador fica em backoff permanente. O `.ok()` em volta da chamada não pega o ERROR do PostgreSQL.
-
 ## 9. O `v0147d` não roda duas vezes no mesmo banco
 
 Achado na revisão do #37.
