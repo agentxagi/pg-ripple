@@ -40,7 +40,7 @@
 | `tombstone_gc_threshold` | integer | 10000 | Suset | Number of tombstones that trigger a GC cycle |
 | `tombstone_retention_seconds` | integer | 0 | Suset | Seconds to retain tombstones before GC eligibility (0 = immediate) |
 | `delta_index_threshold` | integer | 5000 | Suset | Delta-partition row count triggering automatic index creation |
-| `dict_vacuum_threshold` | integer | 10000 | Suset | Dictionary table dead-tuple threshold before auto-vacuum |
+| `dict_vacuum_threshold` | integer | 10000 | Suset | New dictionary terms in one load before `ANALYZE _pg_ripple.dictionary` runs (0 disables) |
 | `vacuum_dict_batch_size` | integer | 200 | Suset | Batch size for incremental dictionary vacuum |
 | `auto_analyze` | bool | on | Suset | Enable automatic ANALYZE on VP tables after merge |
 | `stats_refresh_interval_seconds` | integer | 300 | Suset | Seconds between background stats-refresh cycles |

@@ -101,7 +101,7 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends curl ca-certificates lsb-release
           sudo install -d /usr/share/postgresql-common/pgdg
-          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors https://www.postgresql.org/media/keys/ACCC4CF8.asc \
             | sudo tee /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc >/dev/null
           echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
           sudo apt-get update -qq
@@ -168,7 +168,7 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends curl ca-certificates lsb-release
           sudo install -d /usr/share/postgresql-common/pgdg
-          curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors https://www.postgresql.org/media/keys/ACCC4CF8.asc \
             | sudo tee /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc >/dev/null
           echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
           sudo apt-get update -qq
@@ -188,7 +188,10 @@ jobs:
       - name: Run pg_regress suite
         run: cargo pgrx regress pg18 --postgresql-conf "allow_system_table_mods=on"
 
-  # ── 3. Build release artifacts (all platforms, parallel) ─────────────────────
+  # ── 3. Build release artifacts ───────────────────────────────────────────────
+  # Supported platform: Linux x86_64 only (owner decision
+  # decisao.valorbrain.forks_extensoes_plataformas, 2026-11). The
+  # linux-arm64, macos-arm64 and windows-amd64 builds were removed.
   build-artifacts:
     name: Build (${{ matrix.artifact_suffix }})
     runs-on: ${{ matrix.os }}
@@ -200,15 +203,6 @@ jobs:
           - os: ubuntu-latest
             artifact_suffix: linux-amd64
             archive_ext: tar.gz
-          - os: ubuntu-24.04-arm
-            artifact_suffix: linux-arm64
-            archive_ext: tar.gz
-          - os: macos-15
-            artifact_suffix: macos-arm64
-            archive_ext: tar.gz
-          - os: windows-2022
-            artifact_suffix: windows-amd64
-            archive_ext: zip
 
     steps:
       - name: Checkout
@@ -225,14 +219,8 @@ jobs:
       - name: Build extension package
         shell: bash
         run: |
-          # Use pgrx-managed pg_config to avoid system PATH ambiguity on Windows.
           PG_CONFIG_PATH="$(cargo pgrx info path pg18)/bin/pg_config"
-          # pgrx 0.18 requires the cshim feature on Windows (C macro shims).
-          FEATURES="pg18"
-          if [[ "${RUNNER_OS}" == "Windows" ]]; then
-            FEATURES="pg18,cshim"
-          fi
-          cargo pgrx package --pg-config "${PG_CONFIG_PATH}" --features "${FEATURES}"
+          cargo pgrx package --pg-config "${PG_CONFIG_PATH}" --features pg18
 
       - name: Create archive (tar.gz)
         if: matrix.archive_ext == 'tar.gz'
@@ -248,8 +236,8 @@ jobs:
             exit 1
           fi
 
-          # Copy shared library (.so on Linux, .dylib on macOS)
-          find "${PKG_DIR}" \( -name '*.so' -o -name '*.dylib' \) | while read -r f; do
+          # Copy shared library
+          find "${PKG_DIR}" -name '*.so' | while read -r f; do
             cp "$f" "dist/${ARCHIVE_NAME}/lib/"
           done
 
@@ -263,35 +251,6 @@ jobs:
           cd dist
           tar czf "${ARCHIVE_NAME}.tar.gz" "${ARCHIVE_NAME}"
           echo "Archive: ${ARCHIVE_NAME}.tar.gz ($(du -h "${ARCHIVE_NAME}.tar.gz" | cut -f1))"
-
-      - name: Create archive (zip)
-        if: matrix.archive_ext == 'zip'
-        shell: pwsh
-        run: |
-          $version = "${{ steps.version.outputs.version }}"
-          $archiveName = "pg_ripple-${version}-pg18-${{ matrix.artifact_suffix }}"
-          New-Item -ItemType Directory -Path "dist\${archiveName}\lib" -Force | Out-Null
-          New-Item -ItemType Directory -Path "dist\${archiveName}\extension" -Force | Out-Null
-
-          $pkgDir = Get-ChildItem -Path "target\release" -Directory -Filter "pg_ripple-pg*" |
-            Select-Object -First 1
-          if (-not $pkgDir) {
-            Write-Error "Cannot find pgrx package output in target\release"
-            exit 1
-          }
-
-          # Copy DLL
-          Get-ChildItem -Path $pkgDir.FullName -Recurse -Filter "*.dll" | ForEach-Object {
-            Copy-Item $_.FullName "dist\${archiveName}\lib\"
-          }
-
-          # Copy control + SQL files
-          Get-ChildItem -Path $pkgDir.FullName -Recurse -Include "*.control","*.sql" |
-            ForEach-Object { Copy-Item $_.FullName "dist\${archiveName}\extension\" }
-
-          Copy-Item README.md, LICENSE "dist\${archiveName}\" -ErrorAction SilentlyContinue
-          Compress-Archive -Path "dist\${archiveName}" -DestinationPath "dist\${archiveName}.zip"
-          Write-Host "Archive: ${archiveName}.zip"
 
       - name: Upload release artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7
@@ -373,7 +332,7 @@ jobs:
       # DS13-03: SBOM regeneration is a required step on every tagged release; the
       # version-check step fails the release job if SBOM version doesn't match Cargo.toml.
       - name: Install cargo-cyclonedx
-        run: cargo install cargo-cyclonedx --locked
+        run: cargo install cargo-cyclonedx --version "=0.5.10" --locked
 
       - name: Generate SBOM (CycloneDX)
         run: |
@@ -434,7 +393,7 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           mkdir -p release-files
-          find artifacts/ -type f \( -name '*.tar.gz' -o -name '*.zip' \) \
+          find artifacts/ -type f -name '*.tar.gz' \
             -exec cp {} release-files/ \;
           if [[ -z "$(ls release-files/ 2>/dev/null)" ]]; then
             echo "WARNING: no binary archives found — skipping binary attachment"

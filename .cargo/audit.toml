@@ -38,4 +38,13 @@ ignore = [
     # allocation (memory DoS); same upstream pinning as RUSTSEC-2026-0194.
     # Expiry: 2027-01-01 — remove when rio_xml/sparesults release a fix.
     "RUSTSEC-2026-0195",
+    # RUSTSEC-2026-0543 — chrono is unmaintained (informational notice, no
+    # vulnerability, no patched release: `patched = []`). chrono is required
+    # by parquet 60 / arrow 60, so it stays in the tree even if pg_ripple's
+    # own use (src/dictionary/inline.rs, xsd:date/dateTime inline encoding)
+    # moved to jiff/time; that migration would also risk changing how stored
+    # literals are encoded. cargo-deny is unaffected (deny.toml has
+    # unmaintained = "none").
+    # Expiry: 2027-01-01 — re-audit on the next parquet/arrow major bump.
+    "RUSTSEC-2026-0543",
 ]

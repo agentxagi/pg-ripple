@@ -70,7 +70,7 @@ jobs:
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8  # stable
 
       - name: Install admonish
-        run: cargo install mdbook-admonish --locked
+        run: cargo install mdbook-admonish --version "=1.20.0" --locked
 
       - name: Sync mirrored files
         run: |

@@ -6,6 +6,376 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 
 ---
+## [Unreleased]
+
+### Security
+
+- **Dependency bumps for three RustSec advisories.** `parquet` 60.1.0 →
+  60.2.0 (RUSTSEC-2026-0595, bloom filters written in plaintext in encrypted
+  Parquet; pg_ripple builds parquet without the encryption feature), `url`
+  2.5.8 → 2.5.9 (RUSTSEC-2026-0592, stack overflow in `Url::origin()` on
+  nested `blob:` URLs) and `quinn-udp` 0.5.14 → 0.5.16 (RUSTSEC-2026-0538, in
+  the lockfile only). `chrono` is now flagged unmaintained (RUSTSEC-2026-0543)
+  with no patched release; parquet/arrow depend on it, so it is ignored in
+  `.cargo/audit.toml` with an expiry, like `serde_cbor`.
+
+### Changed
+
+- **Release builds are Linux x86_64 only.** The release workflow no longer
+  builds the linux-arm64, macos-arm64 and windows-amd64 archives; supported
+  platforms are Linux x86_64 with PostgreSQL 18 (and 19 when it lands).
+- **The `Performance Trend` workflow is retired.** It never passed, and its
+  pgbench scripts did not parse, so a green run measured nothing. Removed with
+  `scripts/bench_append_results.py`, which only it used; a real trend is item 12
+  in `docs/valorbrain/PENDENCIAS.md`.
+
+### Fixed
+
+- **`load_ntriples` of 3,334 triples or more failed and rolled back.** After
+  a large load the bulk loader ran `VACUUM ANALYZE _pg_ripple.dictionary`
+  through SPI once `pg_ripple.dict_vacuum_threshold` new terms (default
+  10,000, three per triple) were reached. VACUUM cannot run inside a function,
+  so PostgreSQL raised an ERROR that aborted the load (the `Err` branch meant
+  to make it non-fatal never ran). It now runs `ANALYZE`, which refreshes the
+  planner statistics inside the transaction; a bulk insert leaves no dead
+  tuples for VACUUM, and autovacuum still visits the table. The GUC keeps its
+  name. Removed item 3 of `docs/valorbrain/PENDENCIAS.md`.
+- **An inference pass copied into the HTAP delta the rows already merged into
+  main.** The plain path (`infer`, rows with `source = 1`) and the semi-naive
+  materialisation insert into `vp_{id}_delta` with `ON CONFLICT DO NOTHING`,
+  which only sees the delta: after a merge, every pass copied the derived rows
+  back (24,293 rows per pass on one production predicate with an empty delta,
+  past `merge_threshold`, so one merge cycle per pass), and `infer_with_stats`
+  counted them as derived. Both now skip the rows the head's view returns (main
+  minus tombstones, plus delta). A deleted but still derivable triple is not in
+  the view, so it is rederived and survives the next merge; asserted rows that
+  the plain path leaves in `vp_rare` are not in it either and are copied as
+  before. Test: `v0147h_infer_skips_visible_rows`.
+
+- **The first schema change on a new database did not invalidate cached SPARQL
+  plans.** `current_schema_generation()` read `last_value`, which is 1 both
+  before and after the first `nextval`; it now reads 0 until `is_called`. Test:
+  `test_schema_generation_first_bump_changes_the_key`.
+
+- **SPARQL `p+`/`p*` enumerated paths on cyclic graphs.** The property-path
+  CTEs used `UNION ALL` with `CYCLE s, o SET _is_cycle`, one row per simple
+  path: `<n0> <dep>+ ?o` on a ring of 40 nodes with chords exhausted 512 MB of
+  temp files in 3.3 s (answer: 40 nodes). They now use a set-semantics `UNION`
+  without `CYCLE`; with `max_path_depth` the depth column bounds the recursion,
+  without it the column is constant. `pg:confPath` had the same CTE (it filters
+  each edge by its confidence, so the result is the same closure over the kept
+  edges) and gets the same fix, plus `DISTINCT` (a DAG returned an object once per
+  path), the anchor alias of a bound subject ("missing FROM-clause entry for table
+  edge_anchor") and the graph column for `GRAPH ?g`; without
+  `_pg_ripple.confidence` (a fresh install, until confidence is first loaded) it
+  treats every edge as 1.0 instead of failing, and creating the table advances
+  the schema generation. Known limitation, documented: the `conf_path` IRI only
+  works inside a property path expression, not as the predicate of a plain triple
+  pattern. Cost of the depth limit, documented: with `max_path_depth > 0` a pair
+  is kept once per walk length, so on a symmetric tree an unanchored `p+` can
+  produce tens of times more rows than with `0` (511-node binary tree: 11.7 M CTE
+  rows and 20.5 s at 100, 261 k rows and 2.0 s at 0). SHACL `sh:oneOrMorePath`/`sh:zeroOrMorePath` had the
+  same SQL (no caller reaches it yet) and get the same fix; SKOS ancestors and
+  descendants already used `UNION` with a depth cap of 50 (only a comment said
+  `CYCLE`). Tests: `v0147f_property_path_cyclic`, pg_test
+  `test_recursive_sh_paths_are_sets_on_cyclic_graph`.
+
+- **Strata were numbered consumers first.** Dependency edges point from a rule
+  head to its body, and Kahn's order listed consumers before what they read,
+  so plain `infer` (which runs strata in ascending order) evaluated
+  `indirectly_runs_on` before the `depends_on` closure and needed a second
+  pass; a negated predicate could also be read before it was complete. The
+  order is reversed. Tests: `v0147d` (one plain pass converges, the second adds
+  exactly nothing), unit test `test_stratify_producer_before_consumer`.
+
+- **A cached SPARQL translation ignored dedicated tables created by Datalog.**
+  `ensure_htap_tables` did not advance `schema_generation_seq`, which is part of
+  the plan cache key, so a variable-predicate query cached before plain `infer`
+  created a predicate's tables kept reading without them. It now advances the
+  sequence when the predicate had no dedicated table. Test: `v0147d` reuses the
+  cached query across the plain pass.
+
+- **A recursive Datalog rule over a graph with cycles enumerated paths and
+  never finished.** `compile_recursive_rule` emitted `WITH RECURSIVE … UNION …
+  CYCLE s, o, g SET is_cycle USING cycle_path`. `CYCLE` adds the path to every
+  row of the CTE, so `UNION` kept one row per distinct path and the recursion
+  enumerated every simple path of the graph instead of computing the closure.
+  In ValorBrain, the transitive `depends_on` rule (`GRAPH ?g`, 19,691 facts,
+  cycles) did not finish: cancelled after 37 s, while the real pass ran for
+  minutes and wrote hundreds of GB of temporary files per hour. The same query
+  without `CYCLE` returns the 22,693-fact closure in 73 ms. Recursive rules now
+  compile to a plain set-semantics `UNION`, which discards rows already
+  derived and stops at the fixpoint; `WHERE NOT is_cycle` goes with it. For
+  `GRAPH ?g` rules the result is the same (a row it filtered repeated a triple
+  already derived). For a rule without `GRAPH ?g` the result grows: the derived
+  triple takes the graph of the first edge of its path, and the old clause
+  compared only `(s, o)`, so with S→O in g1, S→Y in g2 and Y→S in g3 it dropped
+  S→O in g2 as a repeat of S→O in g1; it is derived now.
+  The `datalog_max_depth` variant keeps its depth column, so the CTE holds at
+  most `max_depth + 1` rows per triple, and inserts with `SELECT DISTINCT`;
+  the on-demand CTE fragment (`compile_on_demand_cte`) drops `CYCLE` too.
+  `infer_goal` (magic sets) added the goal filter with `AND` whenever the
+  compiled rule contained `WHERE ` anywhere; every VP read expression has its
+  own `WHERE`, so without the trailing `WHERE NOT is_cycle` the seed of a
+  recursive goal became `FROM derived_N AND s = …` (syntax error). The filter
+  now wraps the rule's output rows (`SELECT s, o, g FROM (…) AS _goal (s, o, g)
+  WHERE …`), which also qualifies `s` and `o` for multi-atom bodies.
+  Semi-naive (`infer_with_stats`) and plain (`infer`) inference, magic sets and
+  WFS all reach this compiler. No SQL API change, the extension stays at
+  0.141.0. Tests: `v0147d_datalog_closure_cyclic` (production-shaped rule set
+  on rings with chords and strongly connected components in two graphs, under
+  `statement_timeout`, through both `infer_with_stats` and `infer`; closure,
+  `indirectly_runs_on` and the bounded variants checked against sets computed
+  without the extension; a second pass adds exactly nothing; a rule without
+  `GRAPH ?g` across three graphs), `v0147e_datalog_goal_recursive`
+  (`infer_goal` on recursive and non-recursive predicates) and the pg_test
+  `test_on_demand_cte_is_set_closure_on_cyclic_graph`.
+
+- **A SELECT cached while one of its IRIs was not stored kept answering from
+  that moment.** The translator looks IRIs up read-only, and a subject,
+  object, predicate or graph that was never stored makes its pattern `FALSE`
+  in the generated SQL: right when the query runs, wrong once the IRI is
+  stored. `pg_ripple.sparql()` caches the SQL per backend by query text, so
+  the same query on the same connection kept the `FALSE` until the entry was
+  evicted or the backend ended. In ValorBrain, the one-hop query
+  `SELECT ?p ?o WHERE { GRAPH <g> { <entity> ?p ?o } }` runs on pooled
+  connections that live for hours: an entity asked about before it was synced
+  stayed without neighbours on that connection. `prepare_select` no longer
+  caches a translation that saw an unknown IRI (`Ctx::saw_unknown_iri`), as it
+  already skips SERVICE queries; the IRI is looked up again on the next run.
+  Queries whose IRIs are all stored are cached as before. ASK through
+  `sparql()` was translated on every call and is unchanged. No SQL change.
+  Test: `v0147c_iri_unknown_plan_cache` (unknown subject, object, predicate
+  and graph, each run twice before a late load and once after, on one
+  connection).
+
+- **A SPARQL query with a literal in a triple pattern needed INSERT on the
+  dictionary.** The translator encoded a literal object with
+  `dictionary::encode`, whose cache miss runs `INSERT ... ON CONFLICT DO
+  NOTHING`; the INSERT privilege is checked even when the literal is already
+  stored. A role that only reads `_pg_ripple` (the ValorBrain app role) got
+  `permission denied for table dictionary` on `ASK { GRAPH <g> { <s> <p>
+  "literal" } }`, about 40 times a day (FB-0278). Triple patterns (including
+  quoted-triple components) now look literals up read-only, like IRIs:
+  `dictionary::lookup_plain_literal`, `lookup_lang_literal` and
+  `lookup_typed_literal` (inline encoding first). A literal not stored yet
+  becomes SQL that finds its id when the query runs
+  (`dictionary::lookup_sql`, SELECT only), not a `FALSE` frozen at
+  translation: a SELECT plan cached, or a view's SQL kept, before the literal
+  is stored still matches it afterwards, as the old encode did by writing it.
+  A read-only query no longer grows the dictionary. Still writing on the query
+  path: property-path endpoints, FILTER expressions, VALUES, BIND and
+  function arguments, CONSTRUCT template constants and SERVICE results. The
+  canonical literal forms now have one source (`lang_literal_term`,
+  `typed_literal_term`) for encode and lookup. No SQL change, the extension
+  stays at 0.141.0. Test: `v0147b_literal_lookup_readonly` (stored literals on
+  a fresh connection, the cached SELECT before and after a late load, and a
+  read-only role asking for stored and unknown literals).
+
+- **Every merge cycle rewrote `subject_patterns` and `object_patterns`.**
+  `rebuild_subject_patterns`/`rebuild_object_patterns` upserted every subject and
+  object with `DO UPDATE SET pattern = EXCLUDED.pattern`, also when the pattern
+  was the same: in production 159 k and 266 k rows per cycle, 47 MB and 95 MB of
+  WAL, 4.1 GB in 1 h 45 (66 % of the day's WAL). Only subjects and objects whose
+  pattern is new or changed now reach the upsert (anti-join against the current
+  table); `ON CONFLICT DO UPDATE … WHERE` alone still locked every conflicting row
+  and wrote a lock record per row (10.1 MB of WAL per `compact()` of a test set
+  on main, 1.18 MB with the `WHERE` only, 40 bytes with the anti-join). Test:
+  `v0147g_pattern_rebuild_no_rewrite` (a second rebuild neither rewrites nor locks
+  a row: the main branch rewrote all 37).
+
+- **Background workers never reported table statistics.** A background worker
+  has to call `pgstat_report_stat` itself (PostgreSQL 18's `worker_spi` does it
+  after each commit), so `pg_stat_user_tables` showed `n_tup_upd = 0` and
+  `n_dead_tup = 0` after the merge worker rewrote 10.4 million rows, autovacuum
+  never ran, and the two pattern tables grew to 3.1 GB and 6.2 GB for ~40 MB of
+  live data. The merge worker and the logical apply worker now report after each
+  cycle, outside the transaction. Manual probe on a disposable PostgreSQL 18.6
+  with the worker running: `vp_N_main` inserts, `vp_N_delta` deletes and the
+  pattern upserts show up in `pg_stat_user_tables` (all 0 before).
+
+- **SIGHUP was logged as "configuration reloaded" but reloaded nothing.**
+  pgrx's handler only sets `ConfigReloadPending` and the latch; the extension
+  never called `ProcessConfigFile`, so `ALTER SYSTEM … ; pg_reload_conf()` did
+  not reach the workers (production: `merge_threshold` 10 000 → 100 000 and the
+  next merge cycle still used 10 000). The merge, logical apply and CDC cleanup
+  workers now clear the flag and call `ProcessConfigFile(PGC_SIGHUP)` outside a
+  transaction, as PostgreSQL 18's `worker_spi` does; the merge worker also
+  re-reads `merge_interval_secs`. Manual probe (worker running,
+  `merge_threshold = 10` in the file, then `ALTER SYSTEM … = 1000000` and
+  reload, 50 inserts): main merged the delta within 10 s, the fix did not.
+
+## [0.141.0]
+
+Cross-graph justification: the graph-scoped `justify(s, p, o, g)` resolves
+provenance by logical triple, not by the caller's statement ID (VAL-391).
+
+### Fixed
+
+- **A cross-tenant copy of a derived fact justified as `base` forever.**
+  `build_proof_tree_graph` (`src/datalog/derivations/graph_scoped.rs`) looked up
+  `_pg_ripple.derivations` strictly by the asking graph's SID. A graph
+  holding an asserted copy of a derived triple (same s/p/o, its own SID, no
+  derivation row — the ValorBrain cross-tenant mirror shape) got `base`
+  even when it held every antecedent of the recorded rule application:
+  the recorded rows hang off the recording graph's SID and antecedent
+  validation matched those foreign SIDs against the asking graph
+  (`kg_explain` answered `unverified` for the copy, VAL-187/VAL-391). When
+  the node's own row has no derivations, the builder now falls back to
+  derivation rows recorded for any materialisation of the same logical
+  triple, rebuilt with antecedents re-resolved inside the caller's graph:
+  a graph holding the conclusion AND all antecedents gets the tree with
+  its own SIDs (no re-inference needed); a graph missing any antecedent
+  still gets the bare `base` proof — an incomplete tree is never returned,
+  so the VAL-201 leak rule is preserved. Same-graph behaviour and the
+  graph-blind 3-arg `justify()` are unchanged. Regression:
+  `tests/pg_regress/sql/v0147_justify_cross_graph.sql` pins all five
+  cases (recording graph, conclusion-only, conclusion+antecedents,
+  near-miss antecedents, repeated reads).
+
+### Changed
+
+- **rustls 0.23.45 → 0.23.46** (`Cargo.lock` only) for RUSTSEC-2026-0346
+  (`Debug` impls expose TLS secrets), RUSTSEC-2026-0347 (buffered data sent
+  after ECH rejection), RUSTSEC-2026-0348 (brotli certificate decompression
+  up to 1 GiB) and RUSTSEC-2026-0349 (unauthenticated ServerHello downgrade).
+  rustls reaches the tree through `ureq` (pg_ripple) and `reqwest`
+  (pg_ripple_http).
+- The graph-scoped justify path moved from `src/datalog/derivations.rs` to
+  `src/datalog/derivations/graph_scoped.rs` (file-size gate Q13-04); no
+  behaviour change.
+
+## [0.140.7]
+
+HTAP merge no longer loses rows (or undoes deletes) that commit while a
+merge cycle is running (MERGE-RACE-01).
+
+### Fixed
+
+- **Background merge truncated delta rows it had never merged.**
+  `merge_predicate` (`src/storage/merge.rs`) built `vp_{id}_main_new` from
+  `(main − tombstones) ∪ delta` without a lock and later ran
+  `TRUNCATE vp_{id}_delta`. Under READ COMMITTED every row committed into
+  delta after `main_new`'s snapshot and before the TRUNCATE was destroyed
+  without reaching `main` — silent data loss (production 2026-10-06
+  22:41:18–22: the merge worker rebuilt `vp_1393_main_new`
+  (`kg/related_to`) while a backfill inserted `related_to`; 78 freshly
+  inserted triples vanished with no row and no tombstone; a 40P01 deadlock
+  was logged in the same window). Tombstones had the same defect: with the
+  default `tombstone_retention_seconds = 0` they were TRUNCATEd, undoing
+  deletes that arrived mid-merge; the `i <= max_sid_at_snapshot` branch was
+  unsound because sequences are not transactional. The merge now:
+  serialises per predicate on its advisory key (`0x5052_5000 + id`) for
+  the whole merge, so overlapping merges of one predicate (worker with
+  `merge_workers = 1`, `compact()`) can no longer copy rows twice and
+  then drop both copies; snapshots delta and tombstones into private temp
+  tables and builds `main_new` from them; takes the swap locks in one step
+  (`LOCK` of the VP view, ACCESS EXCLUSIVE, recursing to main/delta/
+  tombstones) with 25 ms attempts and backoff up to
+  `merge_lock_timeout_ms`, never waiting while holding part of them;
+  aborts if `main` was replaced meanwhile; drops from `main_new` any
+  snapshotted delta row a concurrent delete removed; and deletes exactly
+  the snapshotted rows (matched on `s, o, g, i`). Rows written during the
+  merge stay in delta for the next cycle and are included in
+  `triple_count`; `tombstone_count` is set to the surviving tombstones.
+  `merge_all()` merges predicates in id order. Regression: pg_tests in
+  `src/storage/merge_tests.rs` (internal post-build hook).
+- **Not fixed here:** the merge worker still merges every predicate in one
+  transaction, holding each merged predicate's swap locks until the end —
+  a remaining source of write stalls and of 40P01 deadlocks like the one
+  logged in production. Follow-up: one transaction per `merge_predicate`. (Graph-scoped justify resolves provenance by logical triple; 0.141.0 (VAL-391))
+
+## [0.140.6]
+
+Erasure completeness fix: `erase_subject()` now removes the erased id in
+every role — subject, object and graph (VAL-378).
+
+### Fixed
+
+- **`erase_subject()` left object references orphaned and undecodable.**
+  The GDPR erasure path (`src/security_api.rs`) deleted VP rows with
+  `s = <erased id>` only, but removed the subject's dictionary entry
+  unconditionally. Rows still referencing the erased id as an object (or
+  graph) survived with an id that no longer resolved, and every SPARQL
+  result decoding them emitted
+  `WARNING: batch_decode: dictionary entry missing for id N` with an
+  empty-string binding (production: id 60581, object of `kg/related_to`,
+  `vp_{1393}_main` row `s=40402, o=60581, g=7826` plus one `object_patterns`
+  row; first occurrence 2026-09-28 04:13:58, re-seen during the 0.140.1
+  deploy verification on 04/10 11:22–11:27). The erase now matches the id
+  in every role (s/o/g) across `vp_rare` and all dedicated VP delta/main
+  tables — with VAL-376 counter decrements on each removed row — and also
+  deletes the `subject_patterns`/`object_patterns` rows keyed by the id,
+  the `named_graphs` registry row when the IRI was used as a graph, and
+  evicts the id from the unlogged `dictionary_hot` cache (a stale hot
+  entry would hand the deleted id back to a future insert of the same
+  IRI, silently re-creating the orphan). Regression:
+  `tests/pg_regress/sql/v0146_erase_subject_object_refs.sql` reproduces
+  the WARNING on the unfixed build and pins the clean behavior.
+
+## [0.140.4]
+
+Storage hygiene fix: re-asserting an existing triple keeps its statement ID
+and no longer rewrites the delta row (VAL-377).
+
+### Fixed
+
+- **Single-row delta upserts minted a new SID and rewrote the row on every
+  re-assert.** `insert_triple` and `insert_encoded_triple`
+  (`src/storage/ops/mod.rs`) upserted with `ON CONFLICT (s, o, g) DO UPDATE
+  SET i = EXCLUDED.i` while `i` defaults to `nextval()`, so the conflict
+  path overwrote the existing statement ID with a fresh sequence value and
+  physically rewrote the delta row each pass (SID 641→642→643 observed over
+  three re-asserts of one triple). The engine re-asserts heavily
+  (load-ripple.sh, backfill-ripple-sync.ts, entity re-ingest), paying
+  WAL/bloat churn for rows that were already correct, and `insert_triples()`
+  hands SIDs to SQL callers — an identity that must be stable. Both paths
+  now upsert with `ON CONFLICT (s, o, g) DO NOTHING` inside a CTE whose
+  second arm returns the EXISTING row's SID: re-asserts are physical no-ops,
+  callers still receive a valid SID, and the VAL-371 real-insert accounting
+  (`inserted`) is preserved. A concurrent same-triple commit between the
+  statement snapshot and the conflict wait returns zero rows, reported as a
+  duplicate (SID 0) — the same convention as `insert_into_vp_rare`.
+  Regression: `tests/pg_regress/sql/v0144_sid_stable_reassert.sql` — SID
+  stability plus `xmin` non-movement on the physical delta row, for both
+  `insert_triple` (dictionary API) and `insert_encoded_triple` (SPARQL
+  UPDATE INSERT DATA).
+
+## [0.140.5]
+
+Dedup main-branch tombstone maintenance: `deduplicate_predicate`'s
+dedicated-tables branch now keeps the catalog and the HTAP view in step with
+the tombstones it creates (VAL-380, follow-up of the 0.140.3 delete-side
+fix). Rebased on the merged 0.140.4 (VAL-377, PRs #21/#22).
+
+### Fixed
+
+- **`pg_ripple.deduplicate_predicate` (main branch) left
+  `_pg_ripple.predicates.tombstone_count` at 0 and never rebuilt the HTAP
+  view out of the tombstone-skip form**, so the tombstones it had just
+  created stayed invisible until some other path (delete, clear, merge)
+  rebuilt the view. Because the tombstone join is on `(s, o, g)`, one
+  tombstone masks every main row of the group — including the minimum-SID
+  row that must survive — so once the view did honour tombstones, a
+  deduplicated group with no delta row vanished from reads and the next
+  merge dropped it permanently (`v0145_dedup_main_tombstones` is red on the
+  #20 base: counter stays 0, view stays in skip form, the re-asserted
+  triple becomes unfindable, `main` ends at 99 of 100 and the scoped
+  catalog-vs-physical invariant fails). The branch now tombstones each
+  duplicate group once (existence-guarded: repeated runs are no-ops, a
+  real delete is never undone), re-asserts the group's minimum-SID row
+  into delta in the same statement (the view keeps returning the triple;
+  the next merge collapses `main` to exactly one physical row), decrements
+  `triple_count` by the removed duplicates (same contract #20 gave the
+  delta/vp_rare branches), and recomputes `tombstone_count` absolutely
+  from the tombstones table, flipping the view to the tombstone-aware
+  form when the count leaves 0 (M15-05 contract).
+- **`pg_ripple.drop_graph` on a dedicated-VP predicate never maintained
+  `tombstone_count` or the HTAP view either** (its sibling
+  `clear_graph_by_id` already did): the dropped main rows kept being
+  served by the tombstone-skip view until some other path rebuilt it.
+  Same M15-05 block applied; exposed and pinned by the cleanup section of
+  the same regression.
 
 ## [0.140.3]
 
