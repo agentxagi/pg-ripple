@@ -270,6 +270,11 @@ jobs:
         if: always()
         run: cargo pgrx stop pg18 || true
 
+      # Item 1: compact() against the merge worker needs a cluster with pg_ripple
+      # preloaded; the script builds its own from the pgrx PostgreSQL.
+      - name: compact() vs merge worker stress (deadlock)
+        run: bash tests/test_compact_merge_deadlock.sh
+
       - name: Upload regression results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7

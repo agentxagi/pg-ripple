@@ -542,6 +542,15 @@ fn run_merge_cycle_for_worker_inner(worker_idx: u32, n_workers: u32, pred_ids_al
         return;
     }
 
+    // Item 1: a manual compact() and this cycle deadlock when they overlap (each
+    // holds ACCESS EXCLUSIVE on the views it merged and then reads all of them).
+    // compact() holds this lock exclusively; the cycle takes it shared, to the end
+    // of its transaction, and skips itself when it cannot.
+    if !crate::storage::merge::try_lock_merge_shared() {
+        pgrx::log!("pg_ripple merge worker {worker_idx}: compact() in progress, skipping cycle");
+        return;
+    }
+
     // v0.58.0: Citus merge fence — when Citus sharding is enabled and a fence
     // timeout is configured, try to acquire an advisory lock before merging.
     // This prevents split-brain during shard rebalancing: pg-trickle holds the

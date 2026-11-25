@@ -939,7 +939,11 @@ pub fn rebuild_object_patterns() {
 ///
 /// After the merge, rebuild subject_patterns and object_patterns.
 /// Called by `pg_ripple.compact()` SQL function.
+///
+/// Waits for any merge worker cycle in progress and keeps new ones out until the
+/// calling transaction ends (see `merge_exclusion.rs`).
 pub fn compact() -> i64 {
+    exclusion::lock_merge_exclusive();
     let merged = merge_all();
     rebuild_subject_patterns();
     rebuild_object_patterns();
@@ -956,6 +960,11 @@ pub fn compact() -> i64 {
 // 1,000-line Q13-04 gate).
 #[path = "merge_migrate.rs"]
 mod migrate;
+
+// compact() / merge-worker mutual exclusion (item 1; also under the 1,000-line gate).
+#[path = "merge_exclusion.rs"]
+mod exclusion;
+pub(crate) use exclusion::try_lock_merge_shared;
 pub use migrate::migrate_flat_to_htap;
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
