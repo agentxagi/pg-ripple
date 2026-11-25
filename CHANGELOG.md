@@ -8,6 +8,12 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 ---
 ## [Unreleased]
 
+## [0.141.1]
+
+Fresh installs create `_pg_ripple.cdc_lsn_watermark`, so the logical apply
+worker no longer dies on its first batch (CDC-LSN-01). This release also carries
+everything listed below that was merged after 0.141.0.
+
 ### Security
 
 - **Dependency bumps for three RustSec advisories.** `parquet` 60.1.0 →
@@ -21,7 +27,7 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 
 ### Changed
 
-- **Release builds are Linux x86_64 only.** The release workflow no longer
+- **Release builds are Linux x86_64 only.** `release.yml` no longer
   builds the linux-arm64, macos-arm64 and windows-amd64 archives; supported
   platforms are Linux x86_64 with PostgreSQL 18 (and 19 when it lands).
 - **The `Performance Trend` workflow is retired.** It never passed, and its
@@ -31,6 +37,17 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 
 ### Fixed
 
+- **A new database had no `_pg_ripple.cdc_lsn_watermark`, so the logical apply
+  worker died with FATAL.** Only `pg_ripple--0.80.0--0.81.0.sql` created the
+  table; a `CREATE EXTENSION` at 0.81.0 or later ran an install script without
+  it. With `pg_ripple.replication_enabled = on` the apply worker writes the
+  watermark after every batch, the `INSERT` failed with "relation does not
+  exist", and the ERROR killed the worker. The install script now creates the
+  table, and the new migration `pg_ripple--0.141.0--0.141.1.sql` creates it
+  (`IF NOT EXISTS`) for databases installed in between; run
+  `ALTER EXTENSION pg_ripple UPDATE` on those. Tests: `schema_state` (fresh
+  install) and `tests/test_migration_chain.sh` (migration on a database
+  without the table). Removed item 4 of `docs/valorbrain/PENDENCIAS.md`.
 - **A manual `compact()` and the merge worker could deadlock with each other.**
   Both run one transaction that takes ACCESS EXCLUSIVE on the view of every
   predicate it merges, held to commit, and then reads the views of all
