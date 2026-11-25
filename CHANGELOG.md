@@ -31,6 +31,19 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 
 ### Fixed
 
+- **The merge worker panicked every cycle without the ER monitoring tables.**
+  `er_monitoring_prune` runs on every cycle of worker 0 and deleted from
+  `_pg_ripple.er_unresolved_entities`, `er_cluster_sizes` and
+  `er_resolution_dashboard` with `.ok()` around each statement. Those tables
+  exist only after `enable_er_monitoring()`; on a database that never called
+  it, the missing table is a PostgreSQL ERROR, which unwinds the worker
+  transaction instead of coming back as an `Err`, so the worker panicked after
+  the merge and sat in permanent backoff. It now checks each table with
+  `to_regclass` and skips the ones that are absent. Tests:
+  `test_er_monitoring_prune_without_tables_is_a_noop`,
+  `test_er_monitoring_prune_with_one_table_missing`,
+  `test_er_monitoring_prune_deletes_expired_rows_only`. Removed item 7 of
+  `docs/valorbrain/PENDENCIAS.md`.
 - **`build_info()` and the worker's start line could report the SHA of an older
   build.** `build.rs` reran only when `.versions.toml` changed, so an
   incremental build after a commit or a checkout kept the `GIT_SHA` baked in by
