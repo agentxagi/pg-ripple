@@ -16,33 +16,6 @@ O ambiente era o PG 18.6 do pgrx, com build de debug e sem preload. Os 41 testes
 
 **Para reproduzir:** repetir `sparql_federation`, junto com os testes que vêm antes dele na ordem da suíte, em laço e com `ulimit -c unlimited` no postmaster, até capturar o core. Outra opção é rodar sob valgrind ou ASan. Por enquanto, a chamada acima é o único ponto conhecido.
 
-## 4. Instalação nova: o apply worker cai com FATAL por falta de `_pg_ripple.cdc_lsn_watermark`
-
-Achado na revisão do #36.
-
-A tabela `_pg_ripple.cdc_lsn_watermark` só é criada em dois lugares:
-- no script de atualização `sql/pg_ripple--0.80.0--0.81.0.sql`;
-- em `cdc::initialize_cdc_schema()`, que só é chamada por `storage::initialize_schema()`, e essa função não é chamada por ninguém hoje (`#[allow(dead_code)]`).
-
-O SQL de instalação da 0.141.0 não cria a tabela. Um banco que passou pela 0.81, como o da produção, tem a tabela; um `CREATE EXTENSION` novo não tem.
-
-Com `pg_ripple.replication_enabled = on`, o apply worker lógico (`src/replication.rs:208-216`) grava o watermark a cada lote, por `cdc::update_lsn_watermark`. Sem a tabela, o `INSERT` falha com "relation does not exist", e o ERROR dentro de `BackgroundWorker::transaction` derruba o trabalhador com FATAL.
-
-**Reprodução:**
-1. Cluster novo com `shared_preload_libraries = pg_ripple`, `pg_ripple.replication_enabled = on` e `pg_ripple.worker_database` apontando para o banco.
-2. `CREATE EXTENSION pg_ripple`.
-3. Inserir linhas em `_pg_ripple.replication_status`.
-4. O log mostra o FATAL do apply worker.
-
-A sonda do revisor contorna o problema criando a tabela à mão:
-
-```sql
-CREATE TABLE IF NOT EXISTS _pg_ripple.cdc_lsn_watermark (
-  slot_name TEXT PRIMARY KEY, last_lsn PG_LSN NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT now());
-```
-
-**Conserto provável:** criar a tabela no SQL de instalação (`extension_sql!`) e também numa migração idempotente, para quem instalou direto numa versão que não tem a tabela.
-
 ## 5. Tombstone de predicado que só teve delete nunca é aplicado; `drop_graph` repetido dobra tombstones
 
 Visto ao escrever o `v0147h` (#37).

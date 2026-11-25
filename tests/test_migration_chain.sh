@@ -927,6 +927,32 @@ assert_column "_pg_ripple" "vp_rare" "source"
 assert_column "_pg_ripple" "predicates" "triple_count"
 assert_column "_pg_ripple" "dictionary" "qt_s"
 
+# ── CDC-LSN-01 (v0.141.1): cdc_lsn_watermark on a database installed without it ──
+# The table came only from the 0.80.0 -> 0.81.0 migration, so a CREATE EXTENSION
+# at a later version had none and the logical apply worker died with FATAL.
+# 0.141.0 -> 0.141.1 creates it for those databases.  Simulate one by dropping
+# the table, then apply the script: it must recreate the table, and a second run
+# must leave the rows alone.  The scripts between 0.96.0 and 0.141.0 are not
+# replayed by this test; this one creates only the table and depends on nothing
+# they add.
+
+info "=== CDC-LSN-01: migration 0.141.0 -> 0.141.1 on a database without the table ==="
+run_sql -c "DROP TABLE _pg_ripple.cdc_lsn_watermark"
+assert_true "cdc_lsn_watermark absent before the migration" \
+    "NOT EXISTS (
+        SELECT 1 FROM information_schema.tables
+        WHERE table_schema = '_pg_ripple' AND table_name = 'cdc_lsn_watermark'
+    )"
+apply_script "${SQL_DIR}/pg_ripple--0.141.0--0.141.1.sql" "pg_ripple--0.141.0--0.141.1.sql"
+for col in slot_name last_lsn updated_at; do
+    assert_column "_pg_ripple" "cdc_lsn_watermark" "${col}"
+done
+run_sql -c "INSERT INTO _pg_ripple.cdc_lsn_watermark (slot_name, last_lsn) VALUES ('s1', '0/16B3748')"
+apply_script "${SQL_DIR}/pg_ripple--0.141.0--0.141.1.sql" "pg_ripple--0.141.0--0.141.1.sql (second run)"
+assert_true "cdc_lsn_watermark row survives a second run of the migration" \
+    "(SELECT count(*) FROM _pg_ripple.cdc_lsn_watermark WHERE slot_name = 's1') = 1"
+ok "CDC-LSN-01: migration creates the table and is idempotent"
+
 echo
-echo -e "${GREEN}All migration chain tests (including MIGCHAIN-01 and J7-2 data round-trip) passed.${NC}"
+echo -e "${GREEN}All migration chain tests (including MIGCHAIN-01, J7-2 data round-trip and CDC-LSN-01) passed.${NC}"
 echo

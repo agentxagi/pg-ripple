@@ -933,3 +933,20 @@ COMMENT ON FUNCTION _pg_ripple.json_writeback_enqueue_fn() IS
     name = "v0128_json_writeback_schema",
     requires = ["v0126_federation_credentials", "v073_schema_additions"]
 );
+
+// v0.141.1: CDC LSN watermark (CDC-LSN-01).  Until 0.141.1 only the
+// 0.80.0 -> 0.81.0 migration created this table; a CREATE EXTENSION at a later
+// version never did, so the logical apply worker (which writes the watermark
+// after every batch) died with FATAL on a fresh install.  The migration
+// 0.141.0 -> 0.141.1 creates it for databases installed in between.
+pgrx::extension_sql!(
+    r#"
+CREATE TABLE IF NOT EXISTS _pg_ripple.cdc_lsn_watermark (
+    slot_name  TEXT PRIMARY KEY,
+    last_lsn   PG_LSN NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+"#,
+    name = "v0141_1_cdc_lsn_watermark",
+    requires = ["schema_setup"]
+);
