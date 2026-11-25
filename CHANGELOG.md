@@ -31,6 +31,14 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 
 ### Fixed
 
+- **`build_info()` and the worker's start line could report the SHA of an older
+  build.** `build.rs` reran only when `.versions.toml` changed, so an
+  incremental build after a commit or a checkout kept the `GIT_SHA` baked in by
+  the previous one. It now also reruns when the `GIT_SHA` variable changes and
+  when HEAD moves (HEAD, its reflog, the branch ref and `packed-refs`, resolved
+  with `git rev-parse --git-path` so a linked worktree works too). Test:
+  `tests/test_build_git_sha.sh`, run by CI. Removed item 8 of
+  `docs/valorbrain/PENDENCIAS.md`.
 - **`load_ntriples` of 3,334 triples or more failed and rolled back.** After
   a large load the bulk loader ran `VACUUM ANALYZE _pg_ripple.dictionary`
   through SPI once `pg_ripple.dict_vacuum_threshold` new terms (default

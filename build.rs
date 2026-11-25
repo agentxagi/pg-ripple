@@ -83,6 +83,46 @@ fn main() {
 
     // BUILD-GIT-SHA-01 (v0.99.1): emit a short git SHA for build traceability.
     // Prefer the GIT_SHA env var (set by CI), then fall back to `git rev-parse`.
+    //
+    // The SHA is baked into the binary, so cargo must rerun this script when it
+    // changes: when the GIT_SHA variable changes, and when HEAD moves (commit,
+    // checkout, reset, rebase).  That touches HEAD (branch switch), the branch
+    // ref, packed-refs (after a `git gc`) and the HEAD reflog, which also covers
+    // the first commit after the ref was packed.  `git rev-parse --git-path`
+    // resolves each of them in a linked worktree too, where `.git` is a file and
+    // HEAD lives in `.git/worktrees/<name>` while the refs stay in the common
+    // directory.
+    println!("cargo::rerun-if-env-changed=GIT_SHA");
+    let git_path = |name: &str| -> Option<String> {
+        let out = std::process::Command::new("git")
+            .args(["rev-parse", "--git-path", name])
+            .output()
+            .ok()?;
+        let path = String::from_utf8(out.stdout).ok()?.trim().to_string();
+        (out.status.success() && !path.is_empty()).then_some(path)
+    };
+    // `rerun-if-changed` on a path that does not exist reruns on every build, so
+    // only paths that exist are emitted.
+    let watch = |name: &str| {
+        if let Some(path) = git_path(name)
+            && std::path::Path::new(&path).exists()
+        {
+            println!("cargo::rerun-if-changed={path}");
+        }
+    };
+    watch("HEAD");
+    watch("logs/HEAD");
+    watch("packed-refs");
+    let head_ref = std::process::Command::new("git")
+        .args(["symbolic-ref", "-q", "HEAD"])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(head_ref) = head_ref {
+        watch(&head_ref);
+    }
     let sha = std::env::var("GIT_SHA").ok().unwrap_or_else(|| {
         std::process::Command::new("git")
             .args(["rev-parse", "--short", "HEAD"])
