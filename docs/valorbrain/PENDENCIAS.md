@@ -89,12 +89,6 @@ Achado na revisão do #36 (P1). A produção tem as tabelas e não é afetada.
 
 Em `src/er_monitoring.rs:139-165`: sem a tabela `_pg_ripple.er_unresolved_entities`, que só `enable_er_monitoring()` cria, o ciclo do trabalhador 0 termina em panic logo depois do merge, em todo ciclo, e o trabalhador fica em backoff permanente. O `.ok()` em volta da chamada não pega o ERROR do PostgreSQL.
 
-## 8. `build.rs` só recalcula o `GIT_SHA` quando o `.versions.toml` muda
-
-Achado na revisão do #36 (P4).
-
-Num build incremental, a linha `loaded (release build, … git <sha>)` do log e o `build_info()` podem trazer o commit de um build anterior (a revisão viu "git 725d62c2" num build da main). O kit da janela contorna com `cargo clean -p pg_ripple --release` e `GIT_SHA=<8>` exportado, e confere o `build_info()`. Conserto provável: `cargo::rerun-if-changed` para `.git/HEAD` e para a ref atual, ou `rerun-if-env-changed=GIT_SHA`.
-
 ## 9. O `v0147d` não roda duas vezes no mesmo banco
 
 Achado na revisão do #37.

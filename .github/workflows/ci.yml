@@ -93,6 +93,9 @@ jobs:
       - name: Clippy
         run: cargo clippy --features pg18 -- -D warnings
 
+      - name: Build script follows HEAD (GIT_SHA)
+        run: bash tests/test_build_git_sha.sh
+
       - name: Check pg_ripple_http compiles
         run: cargo check -p pg_ripple_http
 
