@@ -781,15 +781,21 @@ pub fn merge_all() -> i64 {
 
     let mut total = 0i64;
     for p_id in pred_ids {
-        // Only merge predicates that have rows in delta.
-        let delta_rows: i64 = Spi::get_one_with_args::<i64>(
-            &format!("SELECT count(*)::bigint FROM _pg_ripple.vp_{p_id}_delta"),
+        // Only merge predicates with pending changes: rows in the delta, or
+        // tombstones.  A predicate that received nothing but deletes has an
+        // empty delta, and skipping it left its tombstones, and the dead rows
+        // in main, unapplied until the next insert.
+        let pending: bool = Spi::get_one_with_args::<bool>(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM _pg_ripple.vp_{p_id}_delta) \
+                     OR EXISTS (SELECT 1 FROM _pg_ripple.vp_{p_id}_tombstones)"
+            ),
             &[],
         )
         .unwrap_or(None)
-        .unwrap_or(0);
+        .unwrap_or(false);
 
-        if delta_rows > 0 {
+        if pending {
             total += merge_predicate(p_id);
         }
     }
