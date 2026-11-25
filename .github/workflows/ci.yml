@@ -255,6 +255,11 @@ jobs:
       - name: Install extension into live instance
         run: cargo pgrx install --pg-config "$(ls -d ~/.pgrx/18.*/pgrx-install/bin/pg_config | sort -V | tail -n 1)" --release 2>/dev/null || cargo pgrx install --pg-config $(find ~/.pgrx -name pg_config | head -1) 2>/dev/null || echo "Install skipped — pg_config path not found"
 
+      # Item 10: the merge worker only exists in a cluster with pg_ripple preloaded.
+      # The script builds its own throwaway cluster from the pgrx PostgreSQL.
+      - name: Merge worker integration (restart, SIGHUP, inference)
+        run: bash tests/test_merge_worker_restart.sh
+
       - name: Validate examples (live, L15-03)
         run: |
           PG_CONFIG=$(find ~/.pgrx -name pg_config | head -1 || true)

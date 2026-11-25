@@ -188,15 +188,21 @@ SELECT (SELECT count(*) FROM pg_ripple.sparql($$
             GRAPH ?g { ?s ?p ?o . FILTER(STRSTARTS(STR(?s), "https://val380.test/")) }
         }
       $$)) = 0 AS cleanup_sparql_sees_0;
--- Tombstones stay physically pending until a future merge of this predicate
--- (merge_all only folds predicates with delta rows) — the platform's
--- pending-delete design; the invariant is that they are no longer visible.
+-- Tombstones stay physically pending until the next merge of this predicate; the
+-- invariant is that they are no longer visible.  The merge may find an empty
+-- delta: compact() (merge_all) folds a predicate that only has tombstones, so
+-- afterwards main, tombstones and tombstone_count agree (pendencia 5; until then
+-- they stayed pending until the next insert).
 SELECT val380_rows('https://val380.test/p1', 'tombstones') = 100
     AS cleanup_tombs_pending_100;
 SELECT pg_ripple.compact() >= 0 AS cleanup_compact;
 SELECT val380_rows('https://val380.test/p1', 'view') = 0 AS cleanup_p1_view_0_after_compact;
-SELECT val380_tombs_cnt('https://val380.test/p1') = 100
-    AS cleanup_tombs_counter_still_100;
+SELECT val380_tombs_cnt('https://val380.test/p1') = 0
+    AS cleanup_tombs_counter_0_after_compact;
+SELECT val380_rows('https://val380.test/p1', 'tombstones') = 0
+    AS cleanup_tombs_applied_by_compact;
+SELECT val380_rows('https://val380.test/p1', 'main') = 0
+    AS cleanup_main_empty_after_compact;
 SELECT val380_cnt('https://val380.test/p1') = 0 AS cleanup_p1_counter_0;
 
 -- Scoped global invariant (HERMETIC, v0141/v0143 shape): catalog and any-

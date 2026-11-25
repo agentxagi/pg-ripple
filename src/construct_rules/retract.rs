@@ -72,13 +72,15 @@ pub(super) fn retract_exclusive_triples(rule_name: &str) {
 
                 if d == 0 {
                     // Not in delta — tombstone from main.
-                    Spi::run_with_args(
+                    let added = Spi::get_one_with_args::<i64>(
                         &format!(
-                            "INSERT INTO {tombs} (s, o, g) \
+                            "WITH t AS (INSERT INTO {tombs} (s, o, g) \
                              SELECT s, o, g \
                              FROM _pg_ripple.vp_{pred_id}_main \
                              WHERE s=$1 AND o=$2 AND g=$3 AND source=1 \
-                             ON CONFLICT DO NOTHING"
+                             ON CONFLICT DO NOTHING \
+                             RETURNING 1) \
+                             SELECT count(*)::bigint FROM t"
                         ),
                         &[
                             DatumWithOid::from(s),
@@ -86,7 +88,31 @@ pub(super) fn retract_exclusive_triples(rule_name: &str) {
                             DatumWithOid::from(g),
                         ],
                     )
-                    .unwrap_or_else(|e| pgrx::warning!("retract tombstone insert: {e}"));
+                    .unwrap_or_else(|e| {
+                        pgrx::warning!("retract tombstone insert: {e}");
+                        Some(0)
+                    })
+                    .unwrap_or(0);
+
+                    // M15-05: count the new tombstones.  A predicate whose last
+                    // merge left none has the tombstone-skip view (no LEFT JOIN
+                    // on the tombstones table), which would keep returning the
+                    // retracted row; switch it back to the tombstone-aware form
+                    // on the 0 -> n transition, as the delete paths do.
+                    if added > 0 {
+                        let prev_count = Spi::get_one_with_args::<i64>(
+                            "UPDATE _pg_ripple.predicates \
+                             SET tombstone_count = tombstone_count + $2 \
+                             WHERE id = $1 \
+                             RETURNING tombstone_count - $2",
+                            &[DatumWithOid::from(pred_id), DatumWithOid::from(added)],
+                        )
+                        .unwrap_or(None)
+                        .unwrap_or(1);
+                        if prev_count == 0 {
+                            crate::storage::merge::rebuild_htap_view(pred_id, true);
+                        }
+                    }
                 }
             } else {
                 // Flat VP table — direct DELETE is correct (non-HTAP path).

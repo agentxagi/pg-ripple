@@ -97,3 +97,14 @@ SELECT EXISTS (
     WHERE table_schema = '_pg_ripple'
       AND table_name   = 'shacl_dag_monitors'
 ) AS shacl_dag_monitors_exists;
+
+-- ── v0.81.0: cdc_lsn_watermark table (CDC-LSN-01) ────────────────────────────
+-- The 0.80.0 -> 0.81.0 migration created it, but a CREATE EXTENSION at a later
+-- version did not until 0.141.1, so the logical apply worker died with FATAL on
+-- its first watermark write.
+
+SELECT column_name, data_type, is_nullable
+FROM information_schema.columns
+WHERE table_schema = '_pg_ripple'
+  AND table_name   = 'cdc_lsn_watermark'
+ORDER BY ordinal_position;

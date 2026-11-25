@@ -26,6 +26,15 @@ CREATE EXTENSION IF NOT EXISTS pg_ripple;
 SELECT pg_ripple.triple_count() >= 0 AS library_loaded;
 SET search_path TO pg_ripple, public;
 
+-- Per-run suffix for the plain-path copies (dep_p, cause_p, runs_p, indirect_p).
+-- The duplicates counted below only appear while a predicate has no dedicated
+-- table yet (the plain path then copies the asserted rows, still in vp_rare, into
+-- the new table as inferred).  A second run in the same database finds the first
+-- run's tables and counts none, so the test would differ from its expected output
+-- (pendencia 9).  A fresh predicate IRI per run makes every run start from the
+-- same state; the suffix is stripped again wherever predicates are read back.
+SELECT substr(md5(random()::text), 1, 8) AS salt \gset
+
 SELECT bool_and(pg_ripple.drop_rules(r) >= 0) AS rules_reset
 FROM unnest(ARRAY['cyc_prod', 'cyc_prodp', 'cyc_plain', 'cyc_depth3', 'cyc_depth30', 'cyc_ng']) AS r;
 SELECT bool_and(pg_ripple.drop_graph('https://cyc.test/g/' || g) >= 0) AS graphs_reset
@@ -60,7 +69,7 @@ SELECT p, g, count(*) AS edges FROM cyc_edge GROUP BY p, g ORDER BY p, g;
 
 SELECT pg_ripple.load_nquads(string_agg(
          format('<https://cyc.test/%s> <https://cyc.test/%s> <https://cyc.test/%s> <https://cyc.test/g/%s> .',
-                s, p, o, g),
+                s, CASE WHEN p LIKE '%\_p' THEN p || :'salt' ELSE p END, o, g),
          E'\n')) = count(*) AS edges_loaded
 FROM cyc_edge;
 
@@ -121,7 +130,7 @@ CREATE TEMP TABLE cyc_got (p text, s text, o text, g text);
 CREATE FUNCTION pg_temp.cyc_snapshot() RETURNS bigint LANGUAGE sql AS $$
     DELETE FROM cyc_got;
     INSERT INTO cyc_got
-    SELECT substring(t.r->>'p' FROM '^<https://cyc[.]test/(.*)>$'),
+    SELECT regexp_replace(substring(t.r->>'p' FROM '^<https://cyc[.]test/(.*)>$'), '(_p)[0-9a-f]{8}$', '\1'),
            substring(t.r->>'s' FROM '^<https://cyc[.]test/(.*)>$'),
            substring(t.r->>'o' FROM '^<https://cyc[.]test/(.*)>$'),
            v.g
@@ -185,6 +194,7 @@ SELECT * FROM cyc_check;
 -- ── The same production rules through the plain path (infer) ──────────────────
 
 SELECT pg_ripple.load_rules(
+    replace(
     'GRAPH ?g { ?x <https://cyc.test/dep_p> ?z } :-
        GRAPH ?g { ?x <https://cyc.test/dep_p> ?y },
        GRAPH ?g { ?y <https://cyc.test/dep_p> ?z } .
@@ -194,6 +204,7 @@ SELECT pg_ripple.load_rules(
      GRAPH ?g { ?x <https://cyc.test/cause_p> ?z } :-
        GRAPH ?g { ?x <https://cyc.test/cause_p> ?y },
        GRAPH ?g { ?y <https://cyc.test/cause_p> ?z } .',
+    '_p>', '_p' || :'salt' || '>'),
     'cyc_prodp'
 ) AS prodp_rules_loaded;
 

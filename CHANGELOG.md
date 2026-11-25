@@ -8,6 +8,12 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 ---
 ## [Unreleased]
 
+## [0.141.1]
+
+Fresh installs create `_pg_ripple.cdc_lsn_watermark`, so the logical apply
+worker no longer dies on its first batch (CDC-LSN-01). This release also carries
+everything listed below that was merged after 0.141.0.
+
 ### Security
 
 - **Dependency bumps for three RustSec advisories.** `parquet` 60.1.0 →
@@ -21,7 +27,7 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 
 ### Changed
 
-- **Release builds are Linux x86_64 only.** The release workflow no longer
+- **Release builds are Linux x86_64 only.** `release.yml` no longer
   builds the linux-arm64, macos-arm64 and windows-amd64 archives; supported
   platforms are Linux x86_64 with PostgreSQL 18 (and 19 when it lands).
 - **The `Performance Trend` workflow is retired.** It never passed, and its
@@ -31,6 +37,73 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 
 ### Fixed
 
+- **A new database had no `_pg_ripple.cdc_lsn_watermark`, so the logical apply
+  worker died with FATAL.** Only `pg_ripple--0.80.0--0.81.0.sql` created the
+  table; a `CREATE EXTENSION` at 0.81.0 or later ran an install script without
+  it. With `pg_ripple.replication_enabled = on` the apply worker writes the
+  watermark after every batch, the `INSERT` failed with "relation does not
+  exist", and the ERROR killed the worker. The install script now creates the
+  table, and the new migration `pg_ripple--0.141.0--0.141.1.sql` creates it
+  (`IF NOT EXISTS`) for databases installed in between; run
+  `ALTER EXTENSION pg_ripple UPDATE` on those. Tests: `schema_state` (fresh
+  install) and `tests/test_migration_chain.sh` (migration on a database
+  without the table). Removed item 4 of `docs/valorbrain/PENDENCIAS.md`.
+- **Dropping a CONSTRUCT rule left its rows visible in a promoted predicate.**
+  `retract_exclusive_triples` (used by `drop_construct_rule`,
+  `refresh_construct_rule` and the source-graph delete hook) tombstones the
+  rows a rule owns in `vp_{id}_main`, but never updated `tombstone_count` or
+  the view. A predicate whose last merge left no tombstones has the
+  tombstone-skip view (no `LEFT JOIN` on the tombstones table), so the view
+  kept returning the retracted rows, and a Datalog rule over the same head
+  skipped rows it should have rederived. The retraction now counts the
+  tombstones it adds and, on the 0 to n transition, rebuilds the view in the
+  tombstone-aware form, as `delete_triple` and the graph deletes already do.
+  Test: `construct_retract_htap_view`. Removed item 6 of
+  `docs/valorbrain/PENDENCIAS.md`.
+- **After a restart, a delta that already held rows was merged only when a new
+  write arrived.** The merge worker skips its cycle while the shared-memory
+  counter of unmerged delta rows is zero. The counter is zero after every
+  restart whatever the delta tables hold, and only `insert_triple` and the
+  bulk loaders moved it, so a delta that was already above `merge_threshold`
+  (or that grew by inference) waited for some counted write; production,
+  12/11/2026: 41,259 rows in one delta sat unmerged until 22 triples arrived.
+  Two changes: the first cycle after the worker starts, and the first one after
+  a SIGHUP (`ALTER SYSTEM` plus reload, or a write batch that pokes the worker),
+  evaluate every delta whatever the counter says; and inference (`infer`,
+  `infer_with_stats`, `infer_goal`, the well-founded and magic-set paths, and
+  variable-predicate rules) now adds the rows it writes to a predicate's delta
+  to the counter. The plain path runs its rule statements one at a time now,
+  because SPI reports the row count of a single statement. Test:
+  `tests/test_merge_worker_restart.sh` (a cluster with `pg_ripple` preloaded:
+  SIGHUP, restart, plain and semi-naive inference), run by CI. Removed items 10
+  and 11 of `docs/valorbrain/PENDENCIAS.md`: the window script no longer needs
+  a precondition on `unmerged_delta_rows`, because a SIGHUP makes the worker
+  evaluate the deltas.
+- **`compact()` never applied the tombstones of a predicate that only received
+  deletes, and a repeated `drop_graph` doubled them.** `merge_all` merged only
+  predicates with rows in the delta, so a predicate whose last change was a
+  delete kept its tombstones, and the dead rows in `vp_{id}_main`, until the
+  next insert; it now also merges predicates that have tombstones (the
+  background worker keeps its own threshold on the delta). `drop_graph` and
+  `clear_graph_by_id` inserted a tombstone for every main row of the graph on
+  every call: the tombstone index is not unique, so `ON CONFLICT DO NOTHING`
+  never fired, and a second call counted the rows as deleted again and lowered
+  `triple_count` once more (465 rows, 930 tombstones on one test). Rows already
+  tombstoned are skipped now. Test: `storage_tombstone_only_compact`; the
+  cleanup section of `v0145_dedup_main_tombstones`, which documented the old
+  "pending until the next insert" behaviour, now expects `compact()` to apply
+  them. Removed
+  item 5 of `docs/valorbrain/PENDENCIAS.md`.
+- **The `v0147d_datalog_closure_cyclic` test failed on a second run in the same
+  database.** Its expected output pins `duplicates = 250` for the plain-path
+  copies (`dep_p`, `cause_p`, `runs_p`, `indirect_p`), which only exist while a
+  predicate has no dedicated table yet (the plain path then copies the asserted
+  rows, still in `vp_rare`, into the new table as inferred). A second run found
+  the first run's tables and counted none. The test now gives those four
+  predicates a per-run IRI suffix (`\gset`), stripped again wherever predicates
+  are read back, so every run starts from the same state and the expected
+  output is unchanged apart from the echoed statements. Removed item 9 of
+  `docs/valorbrain/PENDENCIAS.md`.
 - **A manual `compact()` and the merge worker could deadlock with each other.**
   Both run one transaction that takes ACCESS EXCLUSIVE on the view of every
   predicate it merges, held to commit, and then reads the views of all

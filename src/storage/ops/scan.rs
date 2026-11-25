@@ -325,11 +325,14 @@ pub fn clear_graph_by_id(g_id: i64) -> i64 {
         .unwrap_or_else(|e| pgrx::error!("clear_graph_by_id delta delete SPI error: {e}"))
         .unwrap_or(0);
 
+        // Rows already tombstoned are skipped (same reason as drop_graph).
         let d_main = Spi::get_one_with_args::<i64>(
             &format!(
                 "WITH ins AS ( \
                      INSERT INTO {tombs} (s, o, g) \
-                     SELECT s, o, g FROM {main_t} WHERE g = $1 \
+                     SELECT m.s, m.o, m.g FROM {main_t} m WHERE m.g = $1 \
+                       AND NOT EXISTS (SELECT 1 FROM {tombs} t \
+                                       WHERE t.s = m.s AND t.o = m.o AND t.g = m.g) \
                      ON CONFLICT DO NOTHING \
                      RETURNING 1 \
                  ) SELECT count(*)::bigint FROM ins"
@@ -482,12 +485,17 @@ pub fn drop_graph(graph_iri: &str) -> i64 {
         .unwrap_or_else(|e| pgrx::error!("drop_graph delta delete SPI error: {e}"))
         .unwrap_or(0);
 
-        // Add tombstones for main rows (to suppress them from the view).
+        // Add tombstones for main rows (to suppress them from the view).  Rows
+        // already tombstoned are skipped: the tombstone index is not unique, so
+        // ON CONFLICT DO NOTHING never fires and a second drop of the same
+        // graph used to tombstone, count and subtract every row again.
         let d_main = Spi::get_one_with_args::<i64>(
             &format!(
                 "WITH ins AS ( \
                      INSERT INTO {tombs} (s, o, g) \
-                     SELECT s, o, g FROM {main_t} WHERE g = $1 \
+                     SELECT m.s, m.o, m.g FROM {main_t} m WHERE m.g = $1 \
+                       AND NOT EXISTS (SELECT 1 FROM {tombs} t \
+                                       WHERE t.s = m.s AND t.o = m.o AND t.g = m.g) \
                      ON CONFLICT DO NOTHING \
                      RETURNING 1 \
                  ) SELECT count(*)::bigint FROM ins"
@@ -511,8 +519,7 @@ pub fn drop_graph(graph_iri: &str) -> i64 {
         // M15-05 (v0.96.0) / VAL-380: tombstones added here must be honoured
         // by the catalog and the HTAP view immediately, exactly like
         // clear_graph_by_id's dedicated branch: update tombstone_count
-        // (absolute recompute — the INSERT above is not existence-guarded)
-        // and flip the view to the tombstone-aware form when the count
+        // (absolute recompute, whatever the INSERT above added) and flip the view to the tombstone-aware form when the count
         // leaves 0. Without this, DROP GRAPH leaves the dropped main rows
         // visible in the tombstone-skip view until some other path rebuilds
         // it — exposed by v0145_dedup_main_tombstones' cleanup section.
