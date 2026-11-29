@@ -652,6 +652,9 @@ pub(crate) fn translate_pattern(pattern: &GraphPattern, ctx: &mut Ctx) -> Fragme
                 include_g,
             );
             ctx.path_counter = path_ctx.value();
+            if path_ctx.saw_unknown_iri() {
+                ctx.mark_unknown_iri();
+            }
 
             let alias = ctx.next_alias();
             let mut frag = Fragment::empty();

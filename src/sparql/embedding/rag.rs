@@ -89,37 +89,65 @@ pub fn add_embedding_triples() -> i64 {
 /// subject (`s_id`) and predicate (`pred_id`).  Handles both predicates that
 /// are still in `vp_rare` and predicates that have been promoted to a
 /// dedicated HTAP VP table.
-fn vp_objects_sql(s_id: i64, pred_id: i64, limit: i32) -> String {
+/// FB-0306: extract the graph IRI when a `sparql_filter` scopes queries to a
+/// named graph (`GRAPH <iri> { ... }`), so contextualization and property/type
+/// reads stay isolated to that tenant graph instead of reading `_pg_ripple.vp_rare`
+/// across all tenants.
+fn extract_filter_graph_iri(sparql_filter: Option<&str>) -> Option<String> {
+    let filter = sparql_filter?;
+    let upper = filter.to_ascii_uppercase();
+    let idx = upper.find("GRAPH")?;
+    let rest = filter[idx + 5..].trim_start();
+    if !rest.starts_with('<') {
+        return None;
+    }
+    let end = rest.find('>')?;
+    let iri = rest[1..end].trim();
+    if iri.is_empty() { None } else { Some(iri.to_owned()) }
+}
+
+fn vp_objects_sql_in_graph(s_id: i64, pred_id: i64, limit: i32, graph_id: Option<i64>) -> String {
+    let g_cond = graph_id.map(|g| format!(" AND vp.g = {g}")).unwrap_or_default();
+    let g_rare = graph_id.map(|g| format!(" AND vr.g = {g}")).unwrap_or_default();
     let has_dedicated = pgrx::Spi::get_one_with_args::<bool>(
         "SELECT table_oid IS NOT NULL FROM _pg_ripple.predicates WHERE id = $1",
         &[pgrx::datum::DatumWithOid::from(pred_id)],
     )
     .unwrap_or(None)
     .unwrap_or(false);
-
     if has_dedicated {
         format!(
             "SELECT d.value \
              FROM _pg_ripple.vp_{pred_id} vp \
              JOIN _pg_ripple.dictionary d ON d.id = vp.o \
-             WHERE vp.s = {s_id} LIMIT {limit}"
+             WHERE vp.s = {s_id}{g_cond} LIMIT {limit}"
         )
     } else {
         format!(
             "SELECT d.value \
              FROM _pg_ripple.vp_rare vr \
              JOIN _pg_ripple.dictionary d ON d.id = vr.o \
-             WHERE vr.s = {s_id} AND vr.p = {pred_id} LIMIT {limit}"
+             WHERE vr.s = {s_id} AND vr.p = {pred_id}{g_rare} LIMIT {limit}"
         )
     }
 }
 
 pub fn contextualize_entity(entity_iri: &str, depth: i32, max_neighbors: i32) -> String {
+    contextualize_entity_in_graph(entity_iri, depth, max_neighbors, None)
+}
+
+fn contextualize_entity_in_graph(
+    entity_iri: &str,
+    depth: i32,
+    max_neighbors: i32,
+    graph_id: Option<i64>,
+) -> String {
     let iri_bare = entity_iri
         .trim_start_matches('<')
         .trim_end_matches('>')
         .to_owned();
     let entity_id = crate::dictionary::encode(&iri_bare, crate::dictionary::KIND_IRI);
+    let g_rare = graph_id.map(|g| format!(" AND vr.g = {g}")).unwrap_or_default();
 
     // Collect label.
     let rdfs_label_iri = "http://www.w3.org/2000/01/rdf-schema#label";
@@ -128,13 +156,13 @@ pub fn contextualize_entity(entity_iri: &str, depth: i32, max_neighbors: i32) ->
     let type_id = crate::dictionary::encode(rdf_type_iri, crate::dictionary::KIND_IRI);
 
     // Build SQL for label lookup — works regardless of whether rdfs:label is promoted.
-    let label_sql = vp_objects_sql(entity_id, label_id, 1);
+    let label_sql = vp_objects_sql_in_graph(entity_id, label_id, 1, graph_id);
     let label: String = pgrx::Spi::get_one::<String>(&label_sql)
         .unwrap_or(None)
         .unwrap_or_else(|| extract_local_name(&iri_bare));
 
     // Build SQL for type lookup — works regardless of whether rdf:type is promoted.
-    let type_sql = vp_objects_sql(entity_id, type_id, 10);
+    let type_sql = vp_objects_sql_in_graph(entity_id, type_id, 10, graph_id);
 
     // Collect types.
     let types: Vec<String> = pgrx::Spi::connect(|c| {
@@ -157,7 +185,7 @@ pub fn contextualize_entity(entity_iri: &str, depth: i32, max_neighbors: i32) ->
                     "SELECT DISTINCT d2.value \
                      FROM _pg_ripple.vp_rare vr \
                      JOIN _pg_ripple.dictionary d2 ON d2.id = vr.o \
-                     WHERE vr.s = {entity_id} AND d2.kind = 0 \
+                     WHERE vr.s = {entity_id} AND d2.kind = 0{g_rare} \
                      LIMIT {limit}"
                 ),
                 None,
@@ -174,7 +202,7 @@ pub fn contextualize_entity(entity_iri: &str, depth: i32, max_neighbors: i32) ->
             .map(|v| {
                 // Look up label for this neighbor if available.
                 let neighbor_id = crate::dictionary::encode(&v, crate::dictionary::KIND_IRI);
-                let nb_label_sql = vp_objects_sql(neighbor_id, label_id, 1);
+                let nb_label_sql = vp_objects_sql_in_graph(neighbor_id, label_id, 1, graph_id);
                 pgrx::Spi::get_one::<String>(&nb_label_sql)
                     .unwrap_or(None)
                     .unwrap_or_else(|| extract_local_name(&v))
@@ -251,6 +279,18 @@ pub fn rag_retrieve(
     };
 
     // Step 3 & 4: contextualize and build output rows.
+    // FB-0306: if sparql_filter scopes to a named graph, constrain ALL
+    // vp_rare reads (label, context, types, properties, neighbors) to that
+    // graph so multi-tenant graphs never leak across tenants.
+    let filter_graph_iri = extract_filter_graph_iri(sparql_filter);
+    let graph_id: Option<i64> = match filter_graph_iri {
+        Some(ref iri) => match crate::dictionary::lookup_iri(iri) {
+            Some(gid) => Some(gid),
+            None => return Vec::new(),
+        },
+        None => None,
+    };
+    let g_rare = graph_id.map(|g| format!(" AND vr.g = {g}")).unwrap_or_default();
     let is_jsonld = output_format.eq_ignore_ascii_case("jsonld");
 
     candidates
@@ -269,9 +309,11 @@ pub fn rag_retrieve(
                 crate::dictionary::KIND_IRI,
             );
             let label: String = pgrx::Spi::get_one_with_args::<String>(
-                "SELECT d.value FROM _pg_ripple.vp_rare vr \
-                 JOIN _pg_ripple.dictionary d ON d.id = vr.o \
-                 WHERE vr.s = $1 AND vr.p = $2 LIMIT 1",
+                &format!(
+                    "SELECT d.value FROM _pg_ripple.vp_rare vr \
+                     JOIN _pg_ripple.dictionary d ON d.id = vr.o \
+                     WHERE vr.s = $1 AND vr.p = $2{g_rare} LIMIT 1"
+                ),
                 &[
                     pgrx::datum::DatumWithOid::from(*entity_id),
                     pgrx::datum::DatumWithOid::from(rdfs_label_id),
@@ -281,7 +323,7 @@ pub fn rag_retrieve(
             .unwrap_or_else(|| extract_local_name(&iri_bare));
 
             // Build context JSON.
-            let context_text = contextualize_entity(&iri_bare, 1, 20);
+            let context_text = contextualize_entity_in_graph(&iri_bare, 1, 20, graph_id);
 
             // Collect types.
             let rdf_type_id = crate::dictionary::encode(
@@ -293,7 +335,7 @@ pub fn rag_retrieve(
                     &format!(
                         "SELECT d.value FROM _pg_ripple.vp_rare vr \
                          JOIN _pg_ripple.dictionary d ON d.id = vr.o \
-                         WHERE vr.s = {entity_id} AND vr.p = {rdf_type_id} LIMIT 10"
+                         WHERE vr.s = {entity_id} AND vr.p = {rdf_type_id}{g_rare} LIMIT 10"
                     ),
                     None,
                     &[],
@@ -314,7 +356,7 @@ pub fn rag_retrieve(
                          FROM _pg_ripple.vp_rare vr \
                          JOIN _pg_ripple.dictionary pd ON pd.id = vr.p \
                          JOIN _pg_ripple.dictionary od ON od.id = vr.o \
-                         WHERE vr.s = {entity_id} \
+                         WHERE vr.s = {entity_id}{g_rare} \
                          LIMIT 20"
                     ),
                     None,
@@ -336,7 +378,7 @@ pub fn rag_retrieve(
                         "SELECT DISTINCT od.value \
                          FROM _pg_ripple.vp_rare vr \
                          JOIN _pg_ripple.dictionary od ON od.id = vr.o \
-                         WHERE vr.s = {entity_id} AND od.kind = 0 \
+                         WHERE vr.s = {entity_id} AND od.kind = 0{g_rare} \
                          LIMIT 10"
                     ),
                     None,

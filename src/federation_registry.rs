@@ -16,6 +16,33 @@ fn check_private_ip(url: &str) -> Result<(), String> {
         return Ok(()); // Cannot extract host — let the HTTP call fail later.
     }
 
+    // FB-0377: check literal IP addresses and RFC 6761/6762 local hostnames
+    // BEFORE calling glibc `to_socket_addrs()`. Without this, `*.local` triggers
+    // a ~17s blocking mDNS lookup via libnss_mdns inside a PostgreSQL backend.
+    let host_lower = host.trim_end_matches('.').to_ascii_lowercase();
+    if host_lower == "localhost"
+        || host_lower.ends_with(".localhost")
+        || host_lower.ends_with(".local")
+        || host_lower.ends_with(".internal")
+        || host_lower.ends_with(".home.arpa")
+    {
+        return Err(format!(
+            "PT621: register_endpoint: endpoint URL '{url}' targets a \
+             local/private hostname ({host}); \
+             set pg_ripple.federation_allow_private = true to override"
+        ));
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        if is_private_ip(ip) {
+            return Err(format!(
+                "PT621: register_endpoint: endpoint URL '{url}' resolves to a \
+                 private/loopback/link-local address ({ip}); \
+                 set pg_ripple.federation_allow_private = true to override"
+            ));
+        }
+        return Ok(());
+    }
+
     // Try to resolve the host to IP addresses.
     use std::net::ToSocketAddrs;
     let addrs_result = format!("{host}:80").to_socket_addrs();
