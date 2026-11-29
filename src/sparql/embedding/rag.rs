@@ -103,12 +103,20 @@ fn extract_filter_graph_iri(sparql_filter: Option<&str>) -> Option<String> {
     }
     let end = rest.find('>')?;
     let iri = rest[1..end].trim();
-    if iri.is_empty() { None } else { Some(iri.to_owned()) }
+    if iri.is_empty() {
+        None
+    } else {
+        Some(iri.to_owned())
+    }
 }
 
 fn vp_objects_sql_in_graph(s_id: i64, pred_id: i64, limit: i32, graph_id: Option<i64>) -> String {
-    let g_cond = graph_id.map(|g| format!(" AND vp.g = {g}")).unwrap_or_default();
-    let g_rare = graph_id.map(|g| format!(" AND vr.g = {g}")).unwrap_or_default();
+    let g_cond = graph_id
+        .map(|g| format!(" AND vp.g = {g}"))
+        .unwrap_or_default();
+    let g_rare = graph_id
+        .map(|g| format!(" AND vr.g = {g}"))
+        .unwrap_or_default();
     let has_dedicated = pgrx::Spi::get_one_with_args::<bool>(
         "SELECT table_oid IS NOT NULL FROM _pg_ripple.predicates WHERE id = $1",
         &[pgrx::datum::DatumWithOid::from(pred_id)],
@@ -147,7 +155,9 @@ fn contextualize_entity_in_graph(
         .trim_end_matches('>')
         .to_owned();
     let entity_id = crate::dictionary::encode(&iri_bare, crate::dictionary::KIND_IRI);
-    let g_rare = graph_id.map(|g| format!(" AND vr.g = {g}")).unwrap_or_default();
+    let g_rare = graph_id
+        .map(|g| format!(" AND vr.g = {g}"))
+        .unwrap_or_default();
 
     // Collect label.
     let rdfs_label_iri = "http://www.w3.org/2000/01/rdf-schema#label";
@@ -290,7 +300,9 @@ pub fn rag_retrieve(
         },
         None => None,
     };
-    let g_rare = graph_id.map(|g| format!(" AND vr.g = {g}")).unwrap_or_default();
+    let g_rare = graph_id
+        .map(|g| format!(" AND vr.g = {g}"))
+        .unwrap_or_default();
     let is_jsonld = output_format.eq_ignore_ascii_case("jsonld");
 
     candidates
