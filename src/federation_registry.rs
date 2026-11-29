@@ -1,5 +1,13 @@
 //! pg_ripple SQL API — SPARQL Federation endpoint registry (v0.16.0)
 
+fn is_unroutable_local_or_test_host(url: &str) -> bool {
+    let host_lower = extract_host(url).trim_end_matches('.').to_ascii_lowercase();
+    host_lower.ends_with(".local")
+        || host_lower.ends_with(".test")
+        || host_lower.ends_with(".invalid")
+        || host_lower.ends_with(".example")
+}
+
 /// Check whether a URL's hostname resolves to a private/loopback/link-local address.
 ///
 /// When `pg_ripple.federation_allow_private` is `false` (default), this function
@@ -29,11 +37,7 @@ fn check_private_ip(url: &str) -> Result<(), String> {
              set pg_ripple.federation_allow_private = true to override"
         ));
     }
-    if host_lower.ends_with(".local")
-        || host_lower.ends_with(".test")
-        || host_lower.ends_with(".invalid")
-        || host_lower.ends_with(".example")
-    {
+    if is_unroutable_local_or_test_host(url) {
         return Ok(());
     }
     if let Ok(ip) = host.parse::<std::net::IpAddr>() {
@@ -243,10 +247,14 @@ mod pg_ripple {
             .unwrap_or_else(|e| pgrx::error!("register_endpoint failed: {e}"));
         }
 
-        // v0.42.0: Attempt to fetch VoID statistics for the newly registered endpoint.
-        // This is best-effort — failures are logged but do not abort the registration.
-        // Only attempt for real HTTP endpoints (not mock graph_iri endpoints).
-        if graph_iri.is_none() {
+        // v0.42.0 + FB-0377: Attempt to fetch VoID statistics for real HTTP
+        // endpoints only — skip mock graph_iri, local_view_name, and RFC 6761/6762
+        // *.local/*.test/*.invalid/*.example hosts so registration never blocks
+        // ~20s in glibc mDNS / HTTP connect timeout inside a PG backend.
+        if graph_iri.is_none()
+            && local_view.is_empty()
+            && !super::is_unroutable_local_or_test_host(url)
+        {
             let _ = std::panic::catch_unwind(|| {
                 crate::sparql::federation_planner::refresh_endpoint_stats(url);
             });
