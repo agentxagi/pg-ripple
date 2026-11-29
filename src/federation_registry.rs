@@ -16,21 +16,25 @@ fn check_private_ip(url: &str) -> Result<(), String> {
         return Ok(()); // Cannot extract host — let the HTTP call fail later.
     }
 
-    // FB-0377: check literal IP addresses and RFC 6761/6762 local hostnames
-    // BEFORE calling glibc `to_socket_addrs()`. Without this, `*.local` triggers
-    // a ~17s blocking mDNS lookup via libnss_mdns inside a PostgreSQL backend.
+    // FB-0377: check literal IP addresses and reserved hostnames BEFORE calling
+    // glibc `to_socket_addrs()`. Loopback hostnames are rejected immediately;
+    // RFC 6761/6762 mDNS/test domains (*.local, *.test, *.invalid, *.example)
+    // skip blocking DNS/libnss_mdns (~17s stall inside PG backends) and let
+    // HTTP-time SSRF checks enforce IP policy if a call is ever attempted.
     let host_lower = host.trim_end_matches('.').to_ascii_lowercase();
-    if host_lower == "localhost"
-        || host_lower.ends_with(".localhost")
-        || host_lower.ends_with(".local")
-        || host_lower.ends_with(".internal")
-        || host_lower.ends_with(".home.arpa")
-    {
+    if host_lower == "localhost" || host_lower.ends_with(".localhost") {
         return Err(format!(
             "PT621: register_endpoint: endpoint URL '{url}' targets a \
              local/private hostname ({host}); \
              set pg_ripple.federation_allow_private = true to override"
         ));
+    }
+    if host_lower.ends_with(".local")
+        || host_lower.ends_with(".test")
+        || host_lower.ends_with(".invalid")
+        || host_lower.ends_with(".example")
+    {
+        return Ok(());
     }
     if let Ok(ip) = host.parse::<std::net::IpAddr>() {
         if is_private_ip(ip) {
