@@ -367,6 +367,10 @@ impl Ctx {
             .any(|(key, id)| id.is_none() && !key.starts_with('\u{1}'))
     }
 
+    pub(crate) fn mark_unknown_iri(&mut self) {
+        self.per_query.insert(String::new(), None);
+    }
+
     /// Look up a `spargebra::Literal` without inserting (FB-0278), once per
     /// query (`per_query`; the key starts with a control character, which no
     /// IRI key has). `None`: the literal is not stored now.
