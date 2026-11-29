@@ -36,11 +36,18 @@ use crate::dictionary;
 /// inside `GRAPH <G> { }` (v0.40.0 fix).
 /// When `include_g` is true, the graph column is included in the output so
 /// that `GRAPH ?g { path }` can bind the graph variable (v0.41.x fix).
-fn pred_table_expr(nn: &NamedNode, graph_filter: Option<i64>, include_g: bool) -> Option<String> {
+fn pred_table_expr(
+    ctx: &mut PathCtx,
+    nn: &NamedNode,
+    graph_filter: Option<i64>,
+    include_g: bool,
+) -> Option<String> {
     use pgrx::datum::DatumWithOid;
     use pgrx::prelude::*;
 
-    let pred_id = dictionary::lookup_iri(nn.as_str())?;
+    // FB-0291: route predicate lookup through ctx.encode_iri so an unknown IRI
+    // marks ctx.saw_unknown_iri = true and the plan cache does not pin empty SQL.
+    let pred_id = ctx.encode_iri(nn.as_str())?;
     let g_cond = graph_filter
         .map(|gid| format!(" AND g = {gid}"))
         .unwrap_or_default();
@@ -71,11 +78,28 @@ fn pred_table_expr(nn: &NamedNode, graph_filter: Option<i64>, include_g: bool) -
 pub struct PathCtx {
     /// P13-07 (v0.85.0): field is private; use `next_alias()` as the sole mutation point.
     counter: u32,
+    /// FB-0291: true when any IRI inside the property path was missing from the dictionary.
+    saw_unknown_iri: bool,
 }
 
 impl PathCtx {
     pub fn new(start: u32) -> Self {
-        Self { counter: start }
+        Self {
+            counter: start,
+            saw_unknown_iri: false,
+        }
+    }
+
+    pub fn encode_iri(&mut self, iri: &str) -> Option<i64> {
+        let id = dictionary::lookup_iri(iri);
+        if id.is_none() {
+            self.saw_unknown_iri = true;
+        }
+        id
+    }
+
+    pub fn saw_unknown_iri(&self) -> bool {
+        self.saw_unknown_iri
     }
 
     /// Return the current counter value and advance it.
@@ -141,7 +165,7 @@ pub fn compile_path(
                 );
             }
 
-            let base = match pred_table_expr(nn, graph_filter, include_g) {
+            let base = match pred_table_expr(ctx, nn, graph_filter, include_g) {
                 Some(e) => e,
                 None => format!("SELECT NULL::bigint AS s, NULL::bigint AS o{null_g} LIMIT 0"),
             };
@@ -483,7 +507,7 @@ pub fn compile_path(
             let n = ctx.next_alias();
             let excluded_ids: Vec<String> = excluded
                 .iter()
-                .filter_map(|nn| dictionary::lookup_iri(nn.as_str()))
+                .filter_map(|nn| ctx.encode_iri(nn.as_str()))
                 .map(|id| id.to_string())
                 .collect();
             let not_in_clause = if excluded_ids.is_empty() {
