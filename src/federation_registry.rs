@@ -255,9 +255,19 @@ mod pg_ripple {
             && local_view.is_empty()
             && !super::is_unroutable_local_or_test_host(url)
         {
-            let _ = std::panic::catch_unwind(|| {
+            // Best effort: a plain Rust panic in the HTTP/JSON code must not undo
+            // the registration.  A PostgreSQL error (statement_timeout,
+            // pg_cancel_backend, a lock timeout, a failing trigger) reaches this
+            // point as a pgrx panic payload and is re-raised: the SPI call that
+            // raised it never closed its relation, snapshot and TupleDesc, so
+            // swallowing it left the backend running on that state ("resource was
+            // not closed" at commit) and lost the user's cancel (FB-0377).
+            if let Err(payload) = std::panic::catch_unwind(|| {
                 crate::sparql::federation_planner::refresh_endpoint_stats(url);
-            });
+            }) && !(payload.is::<&str>() || payload.is::<String>())
+            {
+                std::panic::resume_unwind(payload);
+            }
         }
     }
 
