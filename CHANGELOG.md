@@ -8,6 +8,31 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 ---
 ## [Unreleased]
 
+### Fixed
+
+- **`register_endpoint` no longer swallows a PostgreSQL error from the stats
+  refresh (FB-0377).** The VoID fetch and the `_pg_ripple.endpoint_stats` upsert
+  ran inside `catch_unwind`, which also caught the pgrx panic of a PostgreSQL
+  ERROR (`statement_timeout`, `pg_cancel_backend`, a lock timeout, a failing
+  trigger). The SPI call that raised it never closed its relation, snapshot and
+  TupleDesc, so the statement succeeded and the transaction ended with
+  "resource was not closed", "transaction left non-empty SPI stack" and
+  "snapshot still active" warnings, with the cancel lost; on a PostgreSQL
+  built with assertions the backend aborted at COMMIT (`relcache.c:3238`,
+  `trigger.c:5298`). The error now propagates; only plain Rust panics stay
+  best-effort. Test: `v0147j_register_endpoint_stats_error.sql`. The reported
+  segfault itself did not reproduce; see `docs/valorbrain/PENDENCIAS.md` §2.
+- **An IRI that is not stored yet no longer freezes a `FALSE` pattern in the
+  plan cache from `VALUES` and the confidence path (FB-0291).** `VALUES` encoded
+  its cells with a throwaway context and `pg:confPath` looked its predicate up
+  straight in the dictionary, so neither reported the unknown IRI to
+  `prepare_select`; the same query on a pooled connection kept answering from the
+  cached SQL after the IRI was stored. Test:
+  `v0147i_unknown_iri_values_path_negated.sql`.
+- **`!(<p>)` inside `GRAPH` no longer fails with `column "g" does not exist`
+  (FB-0291).** The all-predicates subquery of a negated property set did not
+  project `g`, which the `GRAPH` scope filters and selects. Same test.
+
 ### Changed
 
 - **Repository metadata points to `agentxagi/pg-ripple`.** The CI, release and
