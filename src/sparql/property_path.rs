@@ -614,8 +614,9 @@ fn build_all_nodes_sql(graph_filter: Option<i64>, include_g: bool) -> String {
     }
 }
 
-/// Build a UNION ALL subquery over all predicates with a `(p, s, o)` projection.
-/// Used by NegatedPropertySet to scan every predicate.
+/// Build a UNION ALL subquery over all predicates with a `(p, s, o, g)` projection.
+/// Used by NegatedPropertySet to scan every predicate.  `g` is projected so the
+/// outer `WHERE g = …` / `SELECT …, g` of a `GRAPH` scope resolves (FB-0291).
 fn build_all_predicates_with_p() -> String {
     use pgrx::prelude::*;
     let mut branches: Vec<String> = Vec::new();
@@ -635,14 +636,14 @@ fn build_all_predicates_with_p() -> String {
         for row in rows {
             if let Ok(Some(pred_id)) = row.get::<i64>(1) {
                 branches.push(format!(
-                    "SELECT {pred_id}::bigint AS p, s, o FROM _pg_ripple.vp_{pred_id}"
+                    "SELECT {pred_id}::bigint AS p, s, o, g FROM _pg_ripple.vp_{pred_id}"
                 ));
             }
         }
     });
 
     // Always include vp_rare.
-    branches.push("SELECT p, s, o FROM _pg_ripple.vp_rare".to_owned());
+    branches.push("SELECT p, s, o, g FROM _pg_ripple.vp_rare".to_owned());
 
     if branches.len() == 1 {
         branches[0].clone()
@@ -701,8 +702,10 @@ fn compile_conf_path(
         .parse()
         .unwrap_or_else(|_| crate::DEFAULT_FUZZY_THRESHOLD.get());
 
-    // Resolve the predicate IRI to a VP table expression.
-    let pred_id = crate::dictionary::lookup_iri(pred_part);
+    // Resolve the predicate IRI to a VP table expression.  Goes through the
+    // PathCtx so an IRI that is not in the dictionary yet marks the translation
+    // as one the plan cache must not pin (FB-0291).
+    let pred_id = ctx.encode_iri(pred_part);
 
     let vp_expr = match pred_id {
         Some(id) => {

@@ -130,21 +130,20 @@ pub(crate) fn translate_values(
         return frag;
     }
 
+    // The cells are encoded with the query's own `ctx`, not a throwaway one: an
+    // IRI that is not in the dictionary yet becomes id 0 here, and the flag that
+    // keeps `prepare_select` from caching that translation lives on `ctx`
+    // (FB-0291).
     let mut rows: Vec<String> = Vec::with_capacity(bindings.len());
-    let mut encode_ctx: Ctx = Ctx::new();
 
     for row in bindings {
-        let cells: Vec<String> = variables
-            .iter()
-            .zip(row.iter())
-            .map(|(_, cell)| match cell {
+        let mut cells: Vec<String> = Vec::with_capacity(variables.len());
+        for cell in row.iter().take(variables.len()) {
+            cells.push(match cell {
                 None => "NULL::bigint".to_owned(),
-                Some(gt) => {
-                    let id = encode_ground_term(gt, &mut encode_ctx);
-                    id.to_string()
-                }
-            })
-            .collect();
+                Some(gt) => encode_ground_term(gt, ctx).to_string(),
+            });
+        }
         rows.push(format!("({})", cells.join(", ")));
     }
 
