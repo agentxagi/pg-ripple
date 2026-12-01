@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 /// `Box<dyn Any>`.  Plain `{e:?}` prints `Any { .. }` for these, which is
 /// useless for diagnosing recurring merge-worker failures.  This helper tries
 /// the known pgrx downcasts in order of specificity before falling back.
-fn describe_panic(e: &Box<dyn Any + Send>) -> String {
+pub(crate) fn describe_panic(e: &Box<dyn Any + Send>) -> String {
     use pgrx::pg_sys::panic::{CaughtError, ErrorReport, ErrorReportWithLevel};
 
     // Rethrown pgrx CaughtError (the most common case from pgrx::error! /

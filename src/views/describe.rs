@@ -24,7 +24,7 @@ fn compile_describe_for_view(query_text: &str, strategy: &str) -> Result<String,
         _ => return Err("sparql must be a DESCRIBE query".to_owned()),
     };
 
-    let trans = sqlgen::translate_select(&pattern, None);
+    let trans = sqlgen::translate_select_for_view(&pattern);
     let where_sql = trans.sql;
     let variables = trans.variables;
 

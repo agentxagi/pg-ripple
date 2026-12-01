@@ -32,7 +32,7 @@ fn compile_construct_for_view(query_text: &str) -> Result<(String, usize, usize)
         _ => return Err("sparql must be a CONSTRUCT query".to_owned()),
     };
 
-    let trans = sqlgen::translate_select(&pattern, None);
+    let trans = sqlgen::translate_select_for_view(&pattern);
     let where_sql = trans.sql;
     let variables = trans.variables;
     let var_set: std::collections::HashSet<&str> = variables.iter().map(|s| s.as_str()).collect();

@@ -474,7 +474,9 @@ pub(crate) fn bulk_update_confidence_impl(data: &str, format: &str) -> i64 {
                 // Collapse duplicate SIDs within a batch (product of likelihood ratios).
                 let ev = serde_json::json!({"source": source, "likelihood_ratio": lr});
                 let ev_str = ev.to_string();
-                match std::panic::catch_unwind(|| {
+                // One failing triple must not undo the others: each update runs in
+                // a subtransaction (FB-0447); a cancel still ends the call.
+                match crate::pg_subxact::try_in_subxact(|| {
                     update_confidence_impl(subject, predicate, object, &ev_str)
                 }) {
                     Ok(_) => {
@@ -529,7 +531,9 @@ pub(crate) fn bulk_update_confidence_impl(data: &str, format: &str) -> i64 {
 
                 let ev = serde_json::json!({"source": source, "likelihood_ratio": lr});
                 let ev_str = ev.to_string();
-                match std::panic::catch_unwind(|| {
+                // One failing triple must not undo the others: each update runs in
+                // a subtransaction (FB-0447); a cancel still ends the call.
+                match crate::pg_subxact::try_in_subxact(|| {
                     update_confidence_impl(subject, predicate, object, &ev_str)
                 }) {
                     Ok(_) => {

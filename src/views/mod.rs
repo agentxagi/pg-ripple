@@ -80,7 +80,7 @@ pub(super) fn compile_sparql_for_view(query_text: &str) -> Result<(String, Vec<S
         _ => return Err("only SELECT queries can be compiled to views".to_owned()),
     };
 
-    let trans = sqlgen::translate_select(&pattern, None);
+    let trans = sqlgen::translate_select_for_view(&pattern);
 
     // The standard translation uses `_v_{var}` column aliases.  Re-map them to
     // plain variable names so the stream table schema is readable.

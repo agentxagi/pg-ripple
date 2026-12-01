@@ -21,7 +21,7 @@ fn compile_ask_for_view(query_text: &str) -> Result<String, String> {
         _ => return Err("sparql must be an ASK query".to_owned()),
     };
 
-    let exists_sql = sqlgen::translate_ask(&pattern);
+    let exists_sql = sqlgen::translate_ask_for_view(&pattern);
     Ok(format!(
         "SELECT ({exists_sql}) AS result, now() AS evaluated_at"
     ))

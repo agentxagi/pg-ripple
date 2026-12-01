@@ -1185,7 +1185,7 @@ pub fn drain_json_writeback_queue() {
     for (row_id, mapping_name, subject_id, operation) in &pending_rows {
         // Decode subject_id back to IRI.
         let subject_iri_opt: Option<String> = pgrx::Spi::get_one_with_args::<String>(
-            "SELECT iri FROM _pg_ripple.dictionary WHERE id = $1 LIMIT 1",
+            "SELECT value FROM _pg_ripple.dictionary WHERE id = $1 LIMIT 1",
             &[pgrx::datum::DatumWithOid::from(*subject_id)],
         )
         .unwrap_or(None);
@@ -1204,24 +1204,17 @@ pub fn drain_json_writeback_queue() {
             }
         };
 
-        // Attempt the writeback operation.
-        let result: Result<(), String> =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                if operation == "delete" {
-                    writeback_json_row_delete_impl(mapping_name, &subject_iri);
-                } else {
-                    writeback_json_row_impl(mapping_name, &subject_iri);
-                }
-            }))
-            .map_err(|e| {
-                if let Some(s) = e.downcast_ref::<String>() {
-                    s.clone()
-                } else if let Some(s) = e.downcast_ref::<&str>() {
-                    s.to_string()
-                } else {
-                    "unknown panic in writeback".to_string()
-                }
-            });
+        // Attempt the writeback operation.  Each row runs in a subtransaction: a
+        // row that fails (a constraint of the target table, say) is rolled back
+        // and recorded on its queue row, and the rows after it still run.  A
+        // cancel or a statement_timeout still ends the call (FB-0447).
+        let result: Result<(), String> = crate::pg_subxact::try_in_subxact(|| {
+            if operation == "delete" {
+                writeback_json_row_delete_impl(mapping_name, &subject_iri);
+            } else {
+                writeback_json_row_impl(mapping_name, &subject_iri);
+            }
+        });
 
         let error_msg: Option<String> = result.err();
 

@@ -133,10 +133,18 @@ pub(super) fn retract_exclusive_triples(rule_name: &str) {
                 .unwrap_or_else(|e| pgrx::warning!("retract VP: {e}"));
             }
         } else {
-            // vp_rare is always a flat table — direct DELETE is correct.
+            // vp_rare is always a flat table — direct DELETE is correct.  The
+            // rows removed leave the predicate's catalog counter, which the
+            // writeback INSERT raised (FB-0439); the counter never drops below 0.
             Spi::run_with_args(
-                "DELETE FROM _pg_ripple.vp_rare \
-                 WHERE p = $1 AND s = $2 AND o = $3 AND g = $4 AND source = 1",
+                "WITH del AS ( \
+                     DELETE FROM _pg_ripple.vp_rare \
+                     WHERE p = $1 AND s = $2 AND o = $3 AND g = $4 AND source = 1 \
+                     RETURNING 1 \
+                 ) \
+                 UPDATE _pg_ripple.predicates \
+                 SET triple_count = GREATEST(triple_count - (SELECT count(*) FROM del), 0) \
+                 WHERE id = $1",
                 &[
                     DatumWithOid::from(pred_id),
                     DatumWithOid::from(s),

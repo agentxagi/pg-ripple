@@ -41,7 +41,9 @@ pub(crate) fn ground_term_sql_for_path(term: &TermPattern, ctx: &mut Ctx) -> Opt
                 Some(format!("pg_ripple.encode_term('{iri}', 0::int2)"))
             }
         }
-        TermPattern::Literal(lit) => Some(ctx.encode_literal(lit).to_string()),
+        // Read-only (FB-0441): a path endpoint literal that is not stored yet is
+        // found when the SQL runs, not written to the dictionary.
+        TermPattern::Literal(lit) => Some(ctx.literal_id_sql(lit)),
         TermPattern::Triple(_inner) => ground_term_id(term, ctx).map(|id| id.to_string()),
         TermPattern::Variable(_) | TermPattern::BlankNode(_) => None,
     }
