@@ -28,11 +28,11 @@ pub(crate) fn check_sparql_constraint(
     // Substitute `$this` with the encoded focus-node IRI.
     let bound_query = sparql_query.replace("$this", &format!("<{focus_iri}>"));
 
-    // Execute the bound SPARQL query via the SPARQL engine.
-    // sparql() returns Vec<pgrx::JsonB>; use catch_unwind since pgrx errors use longjmp.
-    let rows = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        crate::sparql::sparql(&bound_query)
-    }));
+    // Execute the bound SPARQL query via the SPARQL engine.  A query that cannot
+    // run must not stop the validation, so it runs in a subtransaction: its
+    // failure rolls back whatever it held open instead of leaving it behind
+    // (FB-0447); a cancel or a statement_timeout still ends the statement.
+    let rows = crate::pg_subxact::try_in_subxact(|| crate::sparql::sparql(&bound_query));
 
     let rows = match rows {
         Ok(r) => r,

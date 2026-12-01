@@ -255,9 +255,16 @@ pub(crate) fn translate_expr(
 
         Expression::In(var, values) => {
             let col = translate_expr_value(var, bindings, ctx)?;
+            let matched_against_variable = is_stored_term(var, bindings);
             let ids: Vec<_> = values
                 .iter()
-                .filter_map(|v| translate_expr_value(v, bindings, ctx))
+                .filter_map(|v| {
+                    if matched_against_variable {
+                        translate_operand(v, bindings, ctx)
+                    } else {
+                        translate_expr_value(v, bindings, ctx)
+                    }
+                })
                 .collect();
             if ids.is_empty() {
                 Some("FALSE".to_owned())
@@ -703,8 +710,57 @@ pub(crate) fn translate_comparison_sides(
         let ra = translate_expr_value_raw(b, bindings, ctx)?;
         Some((la, ra))
     } else {
-        let la = translate_expr_value(a, bindings, ctx)?;
-        let ra = translate_expr_value(b, bindings, ctx)?;
+        // A constant against a stored term is only matched, see `translate_operand`.
+        // Against a computed term (LANG(?x) = "en", an aggregate, a BIND) the
+        // computed side writes its term when the row is evaluated, and the
+        // constant has to be the same id.
+        let var = |e: &Expression| is_stored_term(e, bindings);
+        let la = if var(b) {
+            translate_operand(a, bindings, ctx)?
+        } else {
+            translate_expr_value(a, bindings, ctx)?
+        };
+        let ra = if var(a) {
+            translate_operand(b, bindings, ctx)?
+        } else {
+            translate_expr_value(b, bindings, ctx)?
+        };
         Some((la, ra))
+    }
+}
+
+/// Whether `expr` is a variable bound straight to a column of a triple pattern
+/// (`_t3.o`): a term that is in the dictionary already.  Any other binding (a
+/// sub-select, an aggregate, a BIND) may hold a term that the query itself writes
+/// to the dictionary while it runs.
+fn is_stored_term(expr: &Expression, bindings: &HashMap<String, String>) -> bool {
+    let Expression::Variable(v) = expr else {
+        return false;
+    };
+    let Some(col) = bindings.get(v.as_str()) else {
+        return false;
+    };
+    let Some((alias, column)) = col.split_once('.') else {
+        return false;
+    };
+    let triple_alias = alias
+        .strip_prefix("_t")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    triple_alias && matches!(column, "s" | "o" | "g")
+}
+
+/// A constant compared with a stored term is only matched against, never returned,
+/// so it must not write the dictionary (FB-0441): an IRI that is not stored is id
+/// 0 and flags the translation (no plan caching), a literal that is not stored is
+/// looked up when the SQL runs.  Anything else is translated as a value.
+fn translate_operand(
+    expr: &Expression,
+    bindings: &HashMap<String, String>,
+    ctx: &mut Ctx,
+) -> Option<String> {
+    match expr {
+        Expression::NamedNode(nn) => Some(ctx.encode_iri(nn.as_str()).unwrap_or(0).to_string()),
+        Expression::Literal(lit) => Some(ctx.literal_operand_sql(lit)),
+        other => translate_expr_value(other, bindings, ctx),
     }
 }

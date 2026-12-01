@@ -53,9 +53,11 @@ fn pred_table_expr(
         .unwrap_or_default();
     let g_sel = if include_g { ", g" } else { "" };
 
-    // Check whether the predicate has a dedicated VP table.
+    // Check whether the predicate has a dedicated VP table.  A predicate with no
+    // catalog row is rare, like one registered without a table (FB-0439): the
+    // scalar subquery keeps the "no row" case out of the `Err` arm.
     match Spi::get_one_with_args::<i64>(
-        "SELECT table_oid::bigint FROM _pg_ripple.predicates WHERE id = $1",
+        "SELECT (SELECT table_oid::bigint FROM _pg_ripple.predicates WHERE id = $1)",
         &[DatumWithOid::from(pred_id)],
     ) {
         Ok(Some(_oid)) => {
@@ -80,6 +82,9 @@ pub struct PathCtx {
     counter: u32,
     /// FB-0291: true when any IRI inside the property path was missing from the dictionary.
     saw_unknown_iri: bool,
+    /// The SQL is stored in a view definition: an IRI that is not in the
+    /// dictionary yet is written to it (`Ctx::intern_unknown`, FB-0446).
+    intern_unknown: bool,
 }
 
 impl PathCtx {
@@ -87,11 +92,21 @@ impl PathCtx {
         Self {
             counter: start,
             saw_unknown_iri: false,
+            intern_unknown: false,
         }
     }
 
+    /// Switch on `intern_unknown` when `on`.
+    pub fn interning(mut self, on: bool) -> Self {
+        self.intern_unknown = on;
+        self
+    }
+
     pub fn encode_iri(&mut self, iri: &str) -> Option<i64> {
-        let id = dictionary::lookup_iri(iri);
+        let mut id = dictionary::lookup_iri(iri);
+        if id.is_none() && self.intern_unknown {
+            id = Some(dictionary::encode(iri, dictionary::KIND_IRI));
+        }
         if id.is_none() {
             self.saw_unknown_iri = true;
         }

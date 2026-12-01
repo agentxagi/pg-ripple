@@ -211,6 +211,14 @@ pub(crate) fn build_all_predicates_union(graph_filter: Option<i64>, svc_excl: &s
     branches.join(" UNION ALL ")
 }
 
+/// Whether this transaction cannot write (`SET TRANSACTION READ ONLY`,
+/// `default_transaction_read_only`, a standby).
+fn read_only_transaction() -> bool {
+    // SAFETY: reads backend globals that the transaction machinery maintains, on
+    // the backend's only thread.
+    unsafe { pgrx::pg_sys::XactReadOnly || pgrx::pg_sys::RecoveryInProgress() }
+}
+
 // ─── Translation context ─────────────────────────────────────────────────────
 
 /// Mutable state carried through recursive translation.
@@ -222,6 +230,11 @@ pub(crate) struct Ctx {
     pub(crate) path_counter: u32,
     /// Per-query IRI/literal encoding cache — avoids repeated SPI look-ups.
     per_query: HashMap<String, Option<i64>>,
+    /// The SQL is stored (a view definition), not run once: an IRI or a literal
+    /// that is not in the dictionary yet is written to it, so the stored SQL
+    /// carries the final id instead of a `FALSE` that would never change
+    /// (FB-0446).  Off for queries, which never write the dictionary.
+    pub(crate) intern_unknown: bool,
     /// Variables that hold raw SQL integers (COUNT, SUM, etc. aggregate outputs).
     /// FILTER constants compared against these must stay as raw SQL values,
     /// not be re-encoded as inline IDs.
@@ -300,6 +313,7 @@ impl Ctx {
             opt_counter: 0,
             path_counter: 0,
             per_query: HashMap::new(),
+            intern_unknown: false,
             raw_numeric_vars: std::collections::HashSet::new(),
             raw_text_vars: std::collections::HashSet::new(),
             raw_iri_vars: std::collections::HashSet::new(),
@@ -351,7 +365,10 @@ impl Ctx {
         if let Some(cached) = self.per_query.get(iri) {
             return *cached;
         }
-        let id = dictionary::lookup_iri(iri);
+        let mut id = dictionary::lookup_iri(iri);
+        if id.is_none() && self.intern_unknown {
+            id = Some(dictionary::encode(iri, dictionary::KIND_IRI));
+        }
         self.per_query.insert(iri.to_owned(), id);
         id
     }
@@ -386,7 +403,7 @@ impl Ctx {
         if let Some(cached) = self.per_query.get(&key) {
             return *cached;
         }
-        let id = if let Some(l) = lit.language() {
+        let mut id = if let Some(l) = lit.language() {
             dictionary::lookup_lang_literal(value, l)
         } else if dt == "http://www.w3.org/2001/XMLSchema#string"
             || dt == "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString"
@@ -395,6 +412,9 @@ impl Ctx {
         } else {
             dictionary::lookup_typed_literal(value, dt)
         };
+        if id.is_none() && self.intern_unknown {
+            id = Some(self.encode_literal(lit));
+        }
         self.per_query.insert(key, id);
         id
     }
@@ -418,6 +438,34 @@ impl Ctx {
             dictionary::lookup_sql(value, dictionary::KIND_LITERAL)
         } else {
             dictionary::typed_literal_lookup_sql(value, dt)
+        }
+    }
+
+    /// SQL for a literal that only has to be matched (one side of a FILTER
+    /// comparison against a stored term), read-only like `literal_id_sql`: its id
+    /// when it is inline or stored, else a lookup that runs with the query.  The
+    /// lookup is wrapped in `COALESCE(..., 0)`: a `NULL` operand would be
+    /// `UNDEF`/unknown, id 0 matches nothing (FB-0441).
+    pub(crate) fn literal_operand_sql(&mut self, lit: &Literal) -> String {
+        match self.lookup_literal(lit) {
+            Some(id) => id.to_string(),
+            None => format!("COALESCE({}, 0)", self.literal_id_sql(lit)),
+        }
+    }
+
+    /// SQL for a literal in a `VALUES` cell.  A `VALUES` cell is data as well as
+    /// something to match (`SELECT (GROUP_CONCAT(?o) ...) { VALUES ?o { "1"@en } }`
+    /// returns it), and data needs an id, so a literal that is not stored gets one
+    /// here, as before.  In a read-only transaction that write cannot happen: the
+    /// literal is looked up when the SQL runs and matches nothing until it is
+    /// stored (FB-0441).
+    pub(crate) fn values_literal_sql(&mut self, lit: &Literal) -> String {
+        match self.lookup_literal(lit) {
+            Some(id) => id.to_string(),
+            None if read_only_transaction() => {
+                format!("COALESCE({}, 0)", self.literal_id_sql(lit))
+            }
+            None => self.encode_literal(lit).to_string(),
         }
     }
 
@@ -642,7 +690,7 @@ pub(crate) fn translate_pattern(pattern: &GraphPattern, ctx: &mut Ctx) -> Fragme
             object,
         } => {
             let max_depth = crate::MAX_PATH_DEPTH.get();
-            let mut path_ctx = PathCtx::new(ctx.path_counter);
+            let mut path_ctx = PathCtx::new(ctx.path_counter).interning(ctx.intern_unknown);
             let s_const = bgp::ground_term_sql_for_path(subject, ctx);
             let o_const = bgp::ground_term_sql_for_path(object, ctx);
             let include_g = ctx.variable_graph;
@@ -758,8 +806,28 @@ pub struct Translation {
 
 /// Translate a SPARQL SELECT query pattern to SQL.
 pub fn translate_select(pattern: &GraphPattern, base_iri: Option<&str>) -> Translation {
+    translate_select_in(pattern, base_iri, false)
+}
+
+/// Translate a SELECT pattern whose SQL is stored in a view definition (FB-0446).
+///
+/// A query is translated again each time it runs, so an IRI it names that is not
+/// in the dictionary yet can match nothing for now.  A view is translated once:
+/// that `FALSE` would stay in its SQL after the IRI is stored.  Here the IRIs and
+/// literals of the pattern are written to the dictionary, as the constants of a
+/// CONSTRUCT template already are, and the stored SQL carries their final ids.
+pub fn translate_select_for_view(pattern: &GraphPattern) -> Translation {
+    translate_select_in(pattern, None, true)
+}
+
+fn translate_select_in(
+    pattern: &GraphPattern,
+    base_iri: Option<&str>,
+    intern_unknown: bool,
+) -> Translation {
     let mut mods = extract_modifiers(pattern);
     let mut ctx = Ctx::new();
+    ctx.intern_unknown = intern_unknown;
     ctx.base_iri = base_iri.map(|s| s.to_owned());
     let frag = translate_pattern(mods.pattern, &mut ctx);
 
@@ -891,9 +959,20 @@ pub fn translate_select(pattern: &GraphPattern, base_iri: Option<&str>) -> Trans
 
 /// Translate a SPARQL ASK query pattern to SQL.
 pub fn translate_ask(pattern: &GraphPattern) -> String {
+    translate_ask_in(pattern, false)
+}
+
+/// Translate an ASK pattern whose SQL is stored in a view definition; see
+/// `translate_select_for_view` (FB-0446).
+pub fn translate_ask_for_view(pattern: &GraphPattern) -> String {
+    translate_ask_in(pattern, true)
+}
+
+fn translate_ask_in(pattern: &GraphPattern, intern_unknown: bool) -> String {
     let mods = extract_modifiers(pattern);
     let inner = mods.pattern;
     let mut ctx = Ctx::new();
+    ctx.intern_unknown = intern_unknown;
     let frag = translate_pattern(inner, &mut ctx);
     let from = frag.build_from();
     let where_clause = frag.build_where();

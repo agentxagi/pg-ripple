@@ -76,8 +76,14 @@ impl PredicateCatalog for LocalPredicateCache {
 
 /// Look up one predicate via SPI (bypasses cache).
 fn spi_resolve(pred_id: i64) -> Option<TableDesc> {
+    // The scalar subquery always returns one row: NULL both for a predicate
+    // registered without a table and for one that has no catalog row at all.
+    // Bare `SELECT table_oid ... WHERE id = $1` returns no row for the second
+    // case, which pgrx reports as an error, and that read as "no storage" (an
+    // empty pattern): a predicate whose triples sit in `vp_rare` but was never
+    // registered was invisible to every bound-predicate query (FB-0439).
     match Spi::get_one_with_args::<i64>(
-        "SELECT table_oid::bigint FROM _pg_ripple.predicates WHERE id = $1",
+        "SELECT (SELECT table_oid::bigint FROM _pg_ripple.predicates WHERE id = $1)",
         &[pgrx::datum::DatumWithOid::from(pred_id)],
     ) {
         Ok(Some(_oid)) => Some(TableDesc { dedicated: true }),

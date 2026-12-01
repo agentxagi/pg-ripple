@@ -42,6 +42,7 @@ mod gucs;
 mod kge;
 mod llm;
 mod maintenance_api;
+mod pg_subxact;
 mod r2rml;
 mod replication;
 mod schema;
@@ -665,6 +666,9 @@ fn unregister_executor_end_hook() {
 #[cfg(any(test, feature = "pg_test"))]
 #[allow(non_snake_case)]
 mod lib_tests;
+
+#[cfg(any(test, feature = "pg_test"))]
+mod p3_fixes_tests;
 
 /// Required by pgrx test framework: defines setup/teardown hooks for pg_test.
 #[cfg(any(test, feature = "pg_test"))]

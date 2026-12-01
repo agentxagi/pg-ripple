@@ -189,12 +189,29 @@ pub(super) fn compile_construct_to_inserts(
             } else {
                 p_expr.clone()
             };
+            // The rows written count towards the predicate's catalog row, which
+            // is created here when the predicate has none (every other writer
+            // into vp_rare does the same).  Without it the predicate is unknown
+            // to the catalog: a bound-predicate query reads no triple and
+            // vacuum_vp_rare() counts its rows as dead (FB-0439).  A predicate that
+            // has a table of its own (a variable predicate in the template can land
+            // on one) keeps the counter it has.
             let insert_sql = format!(
-                "INSERT INTO _pg_ripple.vp_rare (p, s, o, g, source) \
-                 SELECT DISTINCT {p_col}, {s_expr}, {o_expr}, {target_graph_id}::bigint, 1 \
-                 FROM ({clean_sql}) AS {inner_alias} \
-                 WHERE ({s_expr}) IS NOT NULL AND ({o_expr}) IS NOT NULL \
-                 ON CONFLICT DO NOTHING"
+                "WITH ins AS ( \
+                     INSERT INTO _pg_ripple.vp_rare (p, s, o, g, source) \
+                     SELECT DISTINCT {p_col}, {s_expr}, {o_expr}, {target_graph_id}::bigint, 1 \
+                     FROM ({clean_sql}) AS {inner_alias} \
+                     WHERE ({s_expr}) IS NOT NULL AND ({o_expr}) IS NOT NULL \
+                     ON CONFLICT DO NOTHING \
+                     RETURNING p \
+                 ) \
+                 INSERT INTO _pg_ripple.predicates (id, table_oid, triple_count) \
+                 SELECT p, NULL, count(*)::bigint FROM ins \
+                 WHERE NOT EXISTS (SELECT 1 FROM _pg_ripple.predicates d \
+                                   WHERE d.id = ins.p AND d.table_oid IS NOT NULL) \
+                 GROUP BY p \
+                 ON CONFLICT (id) DO UPDATE \
+                     SET triple_count = _pg_ripple.predicates.triple_count + EXCLUDED.triple_count"
             );
             // Step 2: EXISTS-based provenance INSERT (CWB-FIX-04 / CWB-10).
             // Joins with vp_rare to record provenance for triples that now exist,

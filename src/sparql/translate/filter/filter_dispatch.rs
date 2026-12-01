@@ -141,7 +141,7 @@ pub(crate) fn translate_values(
         for cell in row.iter().take(variables.len()) {
             cells.push(match cell {
                 None => "NULL::bigint".to_owned(),
-                Some(gt) => encode_ground_term(gt, ctx).to_string(),
+                Some(gt) => encode_ground_term(gt, ctx),
             });
         }
         rows.push(format!("({})", cells.join(", ")));
@@ -174,14 +174,25 @@ pub(crate) fn translate_values(
     frag
 }
 
-pub(crate) fn encode_ground_term(gt: &GroundTerm, ctx: &mut Ctx) -> i64 {
+/// SQL for one `VALUES` cell.  An IRI that is not stored is id 0 here and flagged
+/// on `ctx`, so the plan is not cached (FB-0291); a literal is `Ctx::values_literal_sql`
+/// (FB-0278, FB-0441).
+pub(crate) fn encode_ground_term(gt: &GroundTerm, ctx: &mut Ctx) -> String {
+    match gt {
+        GroundTerm::Literal(lit) => ctx.values_literal_sql(lit),
+        other => ground_term_id(other, ctx).to_string(),
+    }
+}
+
+/// Dictionary id of an IRI or quoted triple, read-only; 0 when it is not stored.
+fn ground_term_id(gt: &GroundTerm, ctx: &mut Ctx) -> i64 {
     match gt {
         GroundTerm::NamedNode(nn) => ctx.encode_iri(nn.as_str()).unwrap_or(0),
-        GroundTerm::Literal(lit) => ctx.encode_literal(lit),
+        GroundTerm::Literal(lit) => ctx.lookup_literal(lit).unwrap_or(0),
         GroundTerm::Triple(t) => {
             let s_id = ctx.encode_iri(t.subject.as_str()).unwrap_or(0);
             let p_id = ctx.encode_iri(t.predicate.as_str()).unwrap_or(0);
-            let o_id = encode_ground_term(&t.object, ctx);
+            let o_id = ground_term_id(&t.object, ctx);
             dictionary::lookup_quoted_triple(s_id, p_id, o_id).unwrap_or(0)
         }
     }
