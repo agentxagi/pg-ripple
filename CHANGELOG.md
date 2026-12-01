@@ -36,7 +36,7 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
   subtransaction (`pg_subxact::try_in_subxact`): a failure rolls back what the
   unit held and the next one runs, while a cancel, a `statement_timeout`, a
   shutdown and an assertion failure still end the call. Tests:
-  `v0147m_bulk_update_confidence_error.sql` and `src/lib_tests_p3.rs`.
+  `v0147m_bulk_update_confidence_error.sql` and `src/p3_fixes_tests.rs`.
 - **`drain_json_writeback_queue` read the subject IRI from a column that does
   not exist** (`iri` instead of `value`), so the queue the background worker
   drains was never processed.
@@ -47,7 +47,7 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
   query are now written to the dictionary when the view is made, as the constants
   of a CONSTRUCT template already were, so the stored SQL carries their final ids
   and nothing is looked up per refresh. Queries are not affected. Test:
-  `src/lib_tests_p3.rs`.
+  `src/p3_fixes_tests.rs`.
 - **`register_endpoint` no longer swallows a PostgreSQL error from the stats
   refresh (FB-0377).** The VoID fetch and the `_pg_ripple.endpoint_stats` upsert
   ran inside `catch_unwind`, which also caught the pgrx panic of a PostgreSQL

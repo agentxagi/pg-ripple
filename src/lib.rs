@@ -668,7 +668,7 @@ fn unregister_executor_end_hook() {
 mod lib_tests;
 
 #[cfg(any(test, feature = "pg_test"))]
-mod lib_tests_p3;
+mod p3_fixes_tests;
 
 /// Required by pgrx test framework: defines setup/teardown hooks for pg_test.
 #[cfg(any(test, feature = "pg_test"))]
