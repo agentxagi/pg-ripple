@@ -10,6 +10,44 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 
 ### Fixed
 
+- **A CONSTRUCT rule registers the predicate it writes (FB-0439).** The rule
+  writer inserted its derived triples straight into `vp_rare` and never gave a
+  predicate that was new to the store a row in `_pg_ripple.predicates`. The
+  translator read "no catalog row" as "no storage" (an empty scan), so
+  `GRAPH <out> { ?s <q-new> ?o }` found nothing while `GRAPH <out> { ?s ?p ?o }`
+  found the triple, and `vacuum_vp_rare()` counted the rows as dead. The writer
+  now creates the catalog row and keeps its counter (retract lowers it), and the
+  BGP and property-path resolvers read a predicate with no catalog row as rare,
+  which also covers the other writers that skip the catalog. Test:
+  `v0147k_cwb_rule_predicate_catalog.sql`.
+- **A literal that is not stored yet no longer writes the dictionary from
+  `VALUES`, a property-path end or a `FILTER` comparison (FB-0441).** The query
+  failed in a read-only transaction and every new literal made the dictionary
+  grow. The literal now matches nothing until it is stored and is found when the
+  SQL runs after that, so a cached plan keeps working. Test:
+  `v0147l_read_only_literals.sql`. Literals and IRIs that end up in a result
+  (`BIND`, `IF`, `CONCAT`, `LANG()`, aggregates) still need an id and still write;
+  see `docs/valorbrain/PENDENCIAS.md` §15.
+- **`catch_unwind` around SPI no longer swallows a PostgreSQL error in the
+  SHACL-SPARQL constraint, the JSON writeback queue and `bulk_update_confidence`
+  (FB-0447).** Same defect as FB-0377: the SPI call that raised the ERROR never
+  closed its relation, snapshot and TupleDesc, the next triple of a bulk update
+  could fail because of it, and a cancel was lost. Each unit now runs in a
+  subtransaction (`pg_subxact::try_in_subxact`): a failure rolls back what the
+  unit held and the next one runs, while a cancel, a `statement_timeout`, a
+  shutdown and an assertion failure still end the call. Tests:
+  `v0147m_bulk_update_confidence_error.sql` and `src/lib_tests_p3.rs`.
+- **`drain_json_writeback_queue` read the subject IRI from a column that does
+  not exist** (`iri` instead of `value`), so the queue the background worker
+  drains was never processed.
+- **A view keeps working when the IRIs and literals of its query are stored
+  after the view is made (FB-0446).** CONSTRUCT, SPARQL, ASK and DESCRIBE views
+  translate their query once and store the SQL; an IRI that was not in the
+  dictionary yet became a `FALSE` in it for good. The IRIs and literals of the
+  query are now written to the dictionary when the view is made, as the constants
+  of a CONSTRUCT template already were, so the stored SQL carries their final ids
+  and nothing is looked up per refresh. Queries are not affected. Test:
+  `src/lib_tests_p3.rs`.
 - **`register_endpoint` no longer swallows a PostgreSQL error from the stats
   refresh (FB-0377).** The VoID fetch and the `_pg_ripple.endpoint_stats` upsert
   ran inside `catch_unwind`, which also caught the pgrx panic of a PostgreSQL
