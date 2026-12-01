@@ -393,6 +393,48 @@ pub(crate) fn update_confidence_impl(
     (prior, posterior)
 }
 
+/// Most triples of a bulk update applied in one subtransaction.  PostgreSQL keeps
+/// 64 subtransaction ids per backend in memory: past that, every visibility check
+/// of the rest of the transaction goes through pg_subtrans, so one subtransaction
+/// per triple would slow down a large batch.
+const UPDATES_PER_SUBXACT: usize = 32;
+
+/// One triple of a bulk update: subject, predicate, object, evidence JSON.
+type Update = (String, String, String, String);
+
+/// Apply `pending` and empty it; returns how many triples were updated.
+///
+/// One failing triple must not undo the others (FB-0447), so the rows run in a
+/// subtransaction that is rolled back as a whole if any of them fails, and then
+/// one by one, each in its own, so that only the failing ones are skipped.  A
+/// cancel ends the call from either level.
+fn apply_updates(pending: &mut Vec<Update>) -> i64 {
+    use crate::pg_subxact::try_in_subxact;
+    let updated = if pending.len() > 1
+        && try_in_subxact(|| {
+            for (s, p, o, ev) in pending.iter() {
+                update_confidence_impl(s, p, o, ev);
+            }
+        })
+        .is_ok()
+    {
+        pending.len() as i64
+    } else {
+        let mut ok = 0;
+        for (s, p, o, ev) in pending.iter() {
+            match try_in_subxact(|| update_confidence_impl(s, p, o, ev)) {
+                Ok(_) => ok += 1,
+                Err(_) => pgrx::warning!(
+                    "bulk_update_confidence: failed to update triple ({s}, {p}, {o})"
+                ),
+            }
+        }
+        ok
+    };
+    pending.clear();
+    updated
+}
+
 /// `bulk_update_confidence` implementation.
 ///
 /// Accepts CSV or JSON-L data. Each row: `subject, predicate, object, source, likelihood_ratio`.
@@ -401,13 +443,15 @@ pub(crate) fn bulk_update_confidence_impl(data: &str, format: &str) -> i64 {
     ensure_bayesian_catalog();
     crate::bulk_load::ensure_confidence_catalog();
 
-    let batch_size = crate::gucs::datalog::CONFIDENCE_BATCH_SIZE.get().max(1) as usize;
+    // Triples applied per subtransaction (see `apply_updates`).
+    let chunk = (crate::gucs::datalog::CONFIDENCE_BATCH_SIZE.get().max(1) as usize)
+        .min(UPDATES_PER_SUBXACT);
+    let mut pending: Vec<Update> = Vec::with_capacity(chunk);
 
     let mut updated: i64 = 0;
 
     match format {
         "json" | "jsonl" | "json-l" => {
-            let mut batch_count = 0usize;
             for line in data.lines() {
                 let line = line.trim();
                 if line.is_empty() {
@@ -473,25 +517,14 @@ pub(crate) fn bulk_update_confidence_impl(data: &str, format: &str) -> i64 {
 
                 // Collapse duplicate SIDs within a batch (product of likelihood ratios).
                 let ev = serde_json::json!({"source": source, "likelihood_ratio": lr});
-                let ev_str = ev.to_string();
-                // One failing triple must not undo the others: each update runs in
-                // a subtransaction (FB-0447); a cancel still ends the call.
-                match crate::pg_subxact::try_in_subxact(|| {
-                    update_confidence_impl(subject, predicate, object, &ev_str)
-                }) {
-                    Ok(_) => {
-                        updated += 1;
-                        batch_count += 1;
-                    }
-                    Err(_) => {
-                        pgrx::warning!(
-                            "bulk_update_confidence: failed to update triple ({subject}, {predicate}, {object})"
-                        );
-                    }
-                }
-
-                if batch_count >= batch_size {
-                    batch_count = 0;
+                pending.push((
+                    subject.to_owned(),
+                    predicate.to_owned(),
+                    object.to_owned(),
+                    ev.to_string(),
+                ));
+                if pending.len() >= chunk {
+                    updated += apply_updates(&mut pending);
                 }
             }
         }
@@ -530,24 +563,19 @@ pub(crate) fn bulk_update_confidence_impl(data: &str, format: &str) -> i64 {
                 }
 
                 let ev = serde_json::json!({"source": source, "likelihood_ratio": lr});
-                let ev_str = ev.to_string();
-                // One failing triple must not undo the others: each update runs in
-                // a subtransaction (FB-0447); a cancel still ends the call.
-                match crate::pg_subxact::try_in_subxact(|| {
-                    update_confidence_impl(subject, predicate, object, &ev_str)
-                }) {
-                    Ok(_) => {
-                        updated += 1;
-                    }
-                    Err(_) => {
-                        pgrx::warning!(
-                            "bulk_update_confidence: failed to update triple ({subject}, {predicate}, {object})"
-                        );
-                    }
+                pending.push((
+                    subject.to_owned(),
+                    predicate.to_owned(),
+                    object.to_owned(),
+                    ev.to_string(),
+                ));
+                if pending.len() >= chunk {
+                    updated += apply_updates(&mut pending);
                 }
             }
         }
     }
+    updated += apply_updates(&mut pending);
 
     updated
 }

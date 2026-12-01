@@ -106,7 +106,50 @@ WARNING:  bulk_update_confidence: failed to update triple (http://v0147m.test/a,
              1
 (1 row)
 
+-- A batch larger than one subtransaction chunk: 70 good triples with one failure
+-- among them.  The triples run in subtransactions of up to 32, so the backend
+-- does not overflow its 64 subtransaction ids (past that every visibility check
+-- of the rest of the transaction goes through pg_subtrans).
+SELECT pg_ripple.load_ntriples(string_agg(format('<http://v0147m.test/m%s> <http://v0147m.test/knows> <http://v0147m.test/d> .', i), E'\n')) AS big_loaded
+FROM generate_series(1, 70) i;
+ big_loaded 
+------------
+         70
+(1 row)
+
+BEGIN;
+SELECT pg_ripple.bulk_update_confidence(
+  (SELECT string_agg(format('http://v0147m.test/m%s,http://v0147m.test/knows,http://v0147m.test/d,v0147m-src,%s', i, CASE WHEN i = 40 THEN 7 ELSE 2 END), E'\n') FROM generate_series(1, 70) i),
+  'csv'
+) AS updated_big;
+WARNING:  bulk_update_confidence: failed to update triple (http://v0147m.test/m40, http://v0147m.test/knows, http://v0147m.test/d)
+ updated_big 
+-------------
+          69
+(1 row)
+
+SELECT NOT (pg_stat_get_backend_subxact(i)).subxact_overflowed AS no_subxact_overflow
+FROM pg_stat_get_backend_idset() i WHERE pg_stat_get_backend_pid(i) = pg_backend_pid();
+ no_subxact_overflow 
+---------------------
+ t
+(1 row)
+
+COMMIT;
+SELECT count(*) AS evidence_rows_big FROM _pg_ripple.evidence_log
+WHERE source_iri = (SELECT id FROM _pg_ripple.dictionary WHERE value = 'v0147m-src') AND likelihood_ratio = 2;
+ evidence_rows_big 
+-------------------
+                70
+(1 row)
+
 -- Cleanup.
+SELECT bool_and(pg_ripple.delete_triple(format('<http://v0147m.test/m%s>', i), '<http://v0147m.test/knows>', '<http://v0147m.test/d>') >= 0) AS big_cleaned FROM generate_series(1, 70) i;
+ big_cleaned 
+-------------
+ t
+(1 row)
+
 DROP TRIGGER v0147m_guard ON _pg_ripple.evidence_log;
 DROP FUNCTION public.v0147m_guard();
 DELETE FROM _pg_ripple.evidence_log

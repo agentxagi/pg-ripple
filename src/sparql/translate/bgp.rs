@@ -41,9 +41,12 @@ pub(crate) fn ground_term_sql_for_path(term: &TermPattern, ctx: &mut Ctx) -> Opt
                 Some(format!("pg_ripple.encode_term('{iri}', 0::int2)"))
             }
         }
-        // Read-only (FB-0441): a path endpoint literal that is not stored yet is
-        // found when the SQL runs, not written to the dictionary.
-        TermPattern::Literal(lit) => Some(ctx.literal_id_sql(lit)),
+        // A path endpoint literal is data as well: a path that accepts length zero
+        // (`p*`, `p?`) binds the other end to it whether it is stored or not
+        // (SPARQL 1.1 18.4, ZeroLengthPath).  So a literal that is not stored gets
+        // an id here, except in a read-only transaction, where it is looked up
+        // (FB-0441).
+        TermPattern::Literal(lit) => Some(ctx.values_literal_sql(lit)),
         TermPattern::Triple(_inner) => ground_term_id(term, ctx).map(|id| id.to_string()),
         TermPattern::Variable(_) | TermPattern::BlankNode(_) => None,
     }

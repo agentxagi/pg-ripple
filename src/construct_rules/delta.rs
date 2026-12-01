@@ -193,7 +193,9 @@ pub(super) fn compile_construct_to_inserts(
             // is created here when the predicate has none (every other writer
             // into vp_rare does the same).  Without it the predicate is unknown
             // to the catalog: a bound-predicate query reads no triple and
-            // vacuum_vp_rare() counts its rows as dead (FB-0439).
+            // vacuum_vp_rare() counts its rows as dead (FB-0439).  A predicate that
+            // has a table of its own (a variable predicate in the template can land
+            // on one) keeps the counter it has.
             let insert_sql = format!(
                 "WITH ins AS ( \
                      INSERT INTO _pg_ripple.vp_rare (p, s, o, g, source) \
@@ -204,7 +206,10 @@ pub(super) fn compile_construct_to_inserts(
                      RETURNING p \
                  ) \
                  INSERT INTO _pg_ripple.predicates (id, table_oid, triple_count) \
-                 SELECT p, NULL, count(*)::bigint FROM ins GROUP BY p \
+                 SELECT p, NULL, count(*)::bigint FROM ins \
+                 WHERE NOT EXISTS (SELECT 1 FROM _pg_ripple.predicates d \
+                                   WHERE d.id = ins.p AND d.table_oid IS NOT NULL) \
+                 GROUP BY p \
                  ON CONFLICT (id) DO UPDATE \
                      SET triple_count = _pg_ripple.predicates.triple_count + EXCLUDED.triple_count"
             );

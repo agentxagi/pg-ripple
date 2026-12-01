@@ -1,15 +1,16 @@
 -- pg_regress test: a literal that is not stored yet does not write the dictionary
 --
--- FB-0441.  A literal in a VALUES cell, as the end of a property path, or as a
+-- FB-0441.  A literal in a VALUES cell, at the end of a property path, or as a
 -- side of a FILTER comparison (=, !=, IN) was encoded with Ctx::encode_literal,
 -- which inserts it into the dictionary: the query failed in a read-only
 -- transaction ("cannot execute SELECT in a read-only transaction") and every new
--- literal made the dictionary grow.  FB-0278 fixed the triple-pattern case; the
--- path end and the FILTER comparison against a stored term now read like it: a
--- literal that is not stored matches nothing, and is found when the SQL runs
--- once it is stored (a cached plan keeps working).  A VALUES cell is data as
--- well (GROUP_CONCAT over VALUES returns it), so in a read-write transaction its
--- literal still gets an id; in a read-only one it is looked up like the others.
+-- literal made the dictionary grow.  FB-0278 fixed the triple-pattern case.  The
+-- FILTER comparison against a stored term now reads like it: a literal that is
+-- not stored matches nothing, and is found when the SQL runs once it is stored
+-- (a cached plan keeps working).  A VALUES cell and a path end are data as well
+-- (GROUP_CONCAT over VALUES returns the literal; "lit" <p>* ?x binds ?x to it
+-- whether it is stored or not), so in a read-write transaction their literal
+-- still gets an id; in a read-only one it is looked up like the others.
 -- Deterministic library load (v0145 pattern).
 SET client_min_messages TO error;
 CREATE EXTENSION IF NOT EXISTS pg_ripple;
@@ -74,21 +75,47 @@ SELECT count(*) AS filter_equal FROM pg_ripple.sparql($$SELECT ?s WHERE { ?s <ht
             0
 (1 row)
 
--- A literal at the end of a property path.
-SELECT count(*) AS path_end_literal FROM pg_ripple.sparql($$SELECT ?s WHERE { ?s <http://v0147l.test/p>+ "v0147l path never stored" }$$);
- path_end_literal 
-------------------
-                0
-(1 row)
-
--- The path end and the FILTER comparison did not grow the dictionary.
+-- The FILTER comparison did not grow the dictionary.
 SELECT (SELECT count(*) FROM _pg_ripple.dictionary) = (SELECT n FROM v0147l_dict) AS dictionary_unchanged;
  dictionary_unchanged 
 ----------------------
  t
 (1 row)
 
--- Literals not stored yet, in a read-only transaction: no INSERT may be tried.
+-- A literal at the end of a property path is data when the path accepts length
+-- zero: SPARQL 1.1 18.4 binds the other end to it whether it is stored or not.
+SELECT count(*) AS path_end_literal FROM pg_ripple.sparql($$SELECT ?s WHERE { ?s <http://v0147l.test/p>+ "v0147l path never stored" }$$);
+ path_end_literal 
+------------------
+                0
+(1 row)
+
+SELECT count(*) AS zero_length_from_literal FROM pg_ripple.sparql($$SELECT ?x WHERE { "v0147l zero never stored" <http://v0147l.test/p>* ?x }$$);
+ zero_length_from_literal 
+--------------------------
+                        1
+(1 row)
+
+SELECT count(*) AS zero_length_to_literal FROM pg_ripple.sparql($$SELECT ?x WHERE { ?x <http://v0147l.test/p>* "v0147l zero never stored" }$$);
+ zero_length_to_literal 
+------------------------
+                      1
+(1 row)
+
+SELECT count(*) AS zero_length_alternative FROM pg_ripple.sparql($$SELECT ?x WHERE { "v0147l zero never stored" (<http://v0147l.test/p>|<http://v0147l.test/q>)* ?x }$$);
+ zero_length_alternative 
+-------------------------
+                       1
+(1 row)
+
+SELECT count(*) AS zero_or_one_to_literal FROM pg_ripple.sparql($$SELECT ?x WHERE { ?x <http://v0147l.test/q>? "v0147l zero never stored" }$$);
+ zero_or_one_to_literal 
+------------------------
+                      1
+(1 row)
+
+-- Literals not stored yet, in a read-only transaction: no INSERT may be tried (a
+-- literal that is data, as in VALUES or a zero-length path, is then not found).
 BEGIN READ ONLY;
 SELECT count(*) AS ro_values_plain FROM pg_ripple.sparql($$SELECT ?s WHERE { VALUES ?o { "v0147l ro never stored" } ?s <http://v0147l.test/p> ?o }$$);
  ro_values_plain 

@@ -21,15 +21,17 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
   which also covers the other writers that skip the catalog. Test:
   `v0147k_cwb_rule_predicate_catalog.sql`.
 - **A literal that is not stored yet no longer writes the dictionary from a
-  property-path end, a `FILTER` comparison against a stored term, or `VALUES` in
-  a read-only transaction (FB-0441).** The query failed in a read-only
+  `FILTER` comparison against a stored term, nor from `VALUES` or a property-path
+  end in a read-only transaction (FB-0441).** The query failed in a read-only
   transaction and every new literal made the dictionary grow. The literal now
   matches nothing until it is stored and is found when the SQL runs after that,
-  so a cached plan keeps working. A `VALUES` cell is data as well (`GROUP_CONCAT`
-  over it returns the literal), so in a read-write transaction its literal still
-  gets an id. Test: `v0147l_read_only_literals.sql`. Literals and IRIs that end
-  up in a result (`BIND`, `IF`, `CONCAT`, `LANG()`, aggregates) still need an id
-  and still write; see `docs/valorbrain/PENDENCIAS.md` §15.
+  so a cached plan keeps working. A `VALUES` cell and a path end are data as well
+  (`GROUP_CONCAT` over `VALUES` returns the literal; `"lit" <p>* ?x` binds `?x`
+  to it whether it is stored or not), so in a read-write transaction their
+  literal still gets an id and, in a read-only one, is looked up and not found.
+  Test: `v0147l_read_only_literals.sql`. Literals and IRIs that end up in a
+  result (`BIND`, `IF`, `CONCAT`, `LANG()`, aggregates) still need an id and still
+  write; see `docs/valorbrain/PENDENCIAS.md` §15.
 - **`catch_unwind` around SPI no longer swallows a PostgreSQL error in the
   SHACL-SPARQL constraint, the JSON writeback queue and `bulk_update_confidence`
   (FB-0447).** Same defect as FB-0377: the SPI call that raised the ERROR never
@@ -37,7 +39,10 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
   could fail because of it, and a cancel was lost. Each unit now runs in a
   subtransaction (`pg_subxact::try_in_subxact`): a failure rolls back what the
   unit held and the next one runs, while a cancel, a `statement_timeout`, a
-  shutdown and an assertion failure still end the call. Tests:
+  shutdown and an assertion failure still end the call. `bulk_update_confidence`
+  runs up to 32 triples per subtransaction (one per triple would overflow the 64
+  subtransaction ids a backend keeps in memory on a large batch) and, if a chunk
+  fails, runs its triples one by one. Tests:
   `v0147m_bulk_update_confidence_error.sql` and `src/p3_fixes_tests.rs`.
 - **`drain_json_writeback_queue` read the subject IRI from a column that does
   not exist** (`iri` instead of `value`), so the queue the background worker
