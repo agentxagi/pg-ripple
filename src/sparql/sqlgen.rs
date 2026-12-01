@@ -211,6 +211,14 @@ pub(crate) fn build_all_predicates_union(graph_filter: Option<i64>, svc_excl: &s
     branches.join(" UNION ALL ")
 }
 
+/// Whether this transaction cannot write (`SET TRANSACTION READ ONLY`,
+/// `default_transaction_read_only`, a standby).
+fn read_only_transaction() -> bool {
+    // SAFETY: reads backend globals that the transaction machinery maintains, on
+    // the backend's only thread.
+    unsafe { pgrx::pg_sys::XactReadOnly || pgrx::pg_sys::RecoveryInProgress() }
+}
+
 // ─── Translation context ─────────────────────────────────────────────────────
 
 /// Mutable state carried through recursive translation.
@@ -433,15 +441,31 @@ impl Ctx {
         }
     }
 
-    /// SQL for a literal that only has to be matched (a `VALUES` cell, one side of
-    /// a FILTER comparison), read-only like `literal_id_sql`: its id when it is
-    /// inline or stored, else a lookup that runs with the query.  The lookup is
-    /// wrapped in `COALESCE(..., 0)`: a `NULL` cell is `UNDEF` and would match
-    /// every row, id 0 matches nothing (FB-0441).
+    /// SQL for a literal that only has to be matched (one side of a FILTER
+    /// comparison against a stored term), read-only like `literal_id_sql`: its id
+    /// when it is inline or stored, else a lookup that runs with the query.  The
+    /// lookup is wrapped in `COALESCE(..., 0)`: a `NULL` operand would be
+    /// `UNDEF`/unknown, id 0 matches nothing (FB-0441).
     pub(crate) fn literal_operand_sql(&mut self, lit: &Literal) -> String {
         match self.lookup_literal(lit) {
             Some(id) => id.to_string(),
             None => format!("COALESCE({}, 0)", self.literal_id_sql(lit)),
+        }
+    }
+
+    /// SQL for a literal in a `VALUES` cell.  A `VALUES` cell is data as well as
+    /// something to match (`SELECT (GROUP_CONCAT(?o) ...) { VALUES ?o { "1"@en } }`
+    /// returns it), and data needs an id, so a literal that is not stored gets one
+    /// here, as before.  In a read-only transaction that write cannot happen: the
+    /// literal is looked up when the SQL runs and matches nothing until it is
+    /// stored (FB-0441).
+    pub(crate) fn values_literal_sql(&mut self, lit: &Literal) -> String {
+        match self.lookup_literal(lit) {
+            Some(id) => id.to_string(),
+            None if read_only_transaction() => {
+                format!("COALESCE({}, 0)", self.literal_id_sql(lit))
+            }
+            None => self.encode_literal(lit).to_string(),
         }
     }
 

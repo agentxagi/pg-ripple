@@ -174,13 +174,12 @@ pub(crate) fn translate_values(
     frag
 }
 
-/// SQL for one `VALUES` cell.  Read-only: a query must not write the dictionary
-/// (FB-0278, FB-0441).  An IRI that is not stored is id 0 here and flagged on
-/// `ctx`, so the plan is not cached; a literal that is not stored is a lookup
-/// that runs with the query (`Ctx::literal_operand_sql`).
+/// SQL for one `VALUES` cell.  An IRI that is not stored is id 0 here and flagged
+/// on `ctx`, so the plan is not cached (FB-0291); a literal is `Ctx::values_literal_sql`
+/// (FB-0278, FB-0441).
 pub(crate) fn encode_ground_term(gt: &GroundTerm, ctx: &mut Ctx) -> String {
     match gt {
-        GroundTerm::Literal(lit) => ctx.literal_operand_sql(lit),
+        GroundTerm::Literal(lit) => ctx.values_literal_sql(lit),
         other => ground_term_id(other, ctx).to_string(),
     }
 }

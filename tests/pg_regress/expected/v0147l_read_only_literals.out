@@ -1,13 +1,15 @@
 -- pg_regress test: a literal that is not stored yet does not write the dictionary
 --
 -- FB-0441.  A literal in a VALUES cell, as the end of a property path, or as a
--- side of a FILTER comparison (=, !=, <, IN) was encoded with Ctx::encode_literal,
--- which inserts it into the dictionary:
--- the query failed in a read-only transaction ("cannot execute INSERT in a
--- read-only transaction"), and every new literal made the dictionary grow.
--- FB-0278 fixed the triple-pattern case; these paths now read like it: a
+-- side of a FILTER comparison (=, !=, IN) was encoded with Ctx::encode_literal,
+-- which inserts it into the dictionary: the query failed in a read-only
+-- transaction ("cannot execute SELECT in a read-only transaction") and every new
+-- literal made the dictionary grow.  FB-0278 fixed the triple-pattern case; the
+-- path end and the FILTER comparison against a stored term now read like it: a
 -- literal that is not stored matches nothing, and is found when the SQL runs
--- once it is stored (a cached plan keeps working).
+-- once it is stored (a cached plan keeps working).  A VALUES cell is data as
+-- well (GROUP_CONCAT over VALUES returns it), so in a read-write transaction its
+-- literal still gets an id; in a read-only one it is looked up like the others.
 -- Deterministic library load (v0145 pattern).
 SET client_min_messages TO error;
 CREATE EXTENSION IF NOT EXISTS pg_ripple;
@@ -31,8 +33,7 @@ SELECT pg_ripple.load_ntriples(
 \c
 SET client_min_messages TO error;
 SET search_path TO pg_ripple, public;
-CREATE TEMP TABLE v0147l_dict AS SELECT count(*) AS n FROM _pg_ripple.dictionary;
--- Plain, language-tagged and typed literals that are not stored, in VALUES.
+-- In VALUES (read-write): plain, language-tagged and typed literals that are not stored.
 SELECT count(*) AS values_plain FROM pg_ripple.sparql($$SELECT ?s WHERE { VALUES ?o { "v0147l never stored" } ?s <http://v0147l.test/p> ?o }$$);
  values_plain 
 --------------
@@ -58,6 +59,14 @@ SELECT count(*) AS values_mixed FROM pg_ripple.sparql($$SELECT ?s WHERE { VALUES
             1
 (1 row)
 
+-- VALUES is data: GROUP_CONCAT over it returns the literal, which needs an id.
+SELECT result::text AS values_as_data FROM pg_ripple.sparql($$ASK { { SELECT (GROUP_CONCAT(?o) AS ?g) WHERE { VALUES ?o { "v0147l concat"@en } } } FILTER(?g = "v0147l concat") }$$);
+   values_as_data   
+--------------------
+ {"result": "true"}
+(1 row)
+
+CREATE TEMP TABLE v0147l_dict AS SELECT count(*) AS n FROM _pg_ripple.dictionary;
 -- A literal on one side of a FILTER comparison.
 SELECT count(*) AS filter_equal FROM pg_ripple.sparql($$SELECT ?s WHERE { ?s <http://v0147l.test/p> ?o . FILTER(?o = "v0147l filter never stored") }$$);
  filter_equal 
@@ -72,7 +81,7 @@ SELECT count(*) AS path_end_literal FROM pg_ripple.sparql($$SELECT ?s WHERE { ?s
                 0
 (1 row)
 
--- The dictionary did not grow.
+-- The path end and the FILTER comparison did not grow the dictionary.
 SELECT (SELECT count(*) FROM _pg_ripple.dictionary) = (SELECT n FROM v0147l_dict) AS dictionary_unchanged;
  dictionary_unchanged 
 ----------------------

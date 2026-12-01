@@ -1,13 +1,15 @@
 -- pg_regress test: a literal that is not stored yet does not write the dictionary
 --
 -- FB-0441.  A literal in a VALUES cell, as the end of a property path, or as a
--- side of a FILTER comparison (=, !=, <, IN) was encoded with Ctx::encode_literal,
--- which inserts it into the dictionary:
--- the query failed in a read-only transaction ("cannot execute INSERT in a
--- read-only transaction"), and every new literal made the dictionary grow.
--- FB-0278 fixed the triple-pattern case; these paths now read like it: a
+-- side of a FILTER comparison (=, !=, IN) was encoded with Ctx::encode_literal,
+-- which inserts it into the dictionary: the query failed in a read-only
+-- transaction ("cannot execute SELECT in a read-only transaction") and every new
+-- literal made the dictionary grow.  FB-0278 fixed the triple-pattern case; the
+-- path end and the FILTER comparison against a stored term now read like it: a
 -- literal that is not stored matches nothing, and is found when the SQL runs
--- once it is stored (a cached plan keeps working).
+-- once it is stored (a cached plan keeps working).  A VALUES cell is data as
+-- well (GROUP_CONCAT over VALUES returns it), so in a read-write transaction its
+-- literal still gets an id; in a read-only one it is looked up like the others.
 
 -- Deterministic library load (v0145 pattern).
 SET client_min_messages TO error;
@@ -25,20 +27,23 @@ SELECT pg_ripple.load_ntriples(
 SET client_min_messages TO error;
 SET search_path TO pg_ripple, public;
 
-CREATE TEMP TABLE v0147l_dict AS SELECT count(*) AS n FROM _pg_ripple.dictionary;
-
--- Plain, language-tagged and typed literals that are not stored, in VALUES.
+-- In VALUES (read-write): plain, language-tagged and typed literals that are not stored.
 SELECT count(*) AS values_plain FROM pg_ripple.sparql($$SELECT ?s WHERE { VALUES ?o { "v0147l never stored" } ?s <http://v0147l.test/p> ?o }$$);
 SELECT count(*) AS values_lang FROM pg_ripple.sparql($$SELECT ?s WHERE { VALUES ?o { "v0147l never stored"@en } ?s <http://v0147l.test/p> ?o }$$);
 SELECT count(*) AS values_typed FROM pg_ripple.sparql($$SELECT ?s WHERE { VALUES ?o { "2026-11-30"^^<http://www.w3.org/2001/XMLSchema#date> } ?s <http://v0147l.test/p> ?o }$$);
 -- One unknown next to one stored: the stored one still matches (id 0, not UNDEF).
 SELECT count(*) AS values_mixed FROM pg_ripple.sparql($$SELECT ?s WHERE { VALUES ?o { "v0147l never stored" "v0147l known" } ?s <http://v0147l.test/p> ?o }$$);
+-- VALUES is data: GROUP_CONCAT over it returns the literal, which needs an id.
+SELECT result::text AS values_as_data FROM pg_ripple.sparql($$ASK { { SELECT (GROUP_CONCAT(?o) AS ?g) WHERE { VALUES ?o { "v0147l concat"@en } } } FILTER(?g = "v0147l concat") }$$);
+
+CREATE TEMP TABLE v0147l_dict AS SELECT count(*) AS n FROM _pg_ripple.dictionary;
+
 -- A literal on one side of a FILTER comparison.
 SELECT count(*) AS filter_equal FROM pg_ripple.sparql($$SELECT ?s WHERE { ?s <http://v0147l.test/p> ?o . FILTER(?o = "v0147l filter never stored") }$$);
 -- A literal at the end of a property path.
 SELECT count(*) AS path_end_literal FROM pg_ripple.sparql($$SELECT ?s WHERE { ?s <http://v0147l.test/p>+ "v0147l path never stored" }$$);
 
--- The dictionary did not grow.
+-- The path end and the FILTER comparison did not grow the dictionary.
 SELECT (SELECT count(*) FROM _pg_ripple.dictionary) = (SELECT n FROM v0147l_dict) AS dictionary_unchanged;
 
 -- Literals not stored yet, in a read-only transaction: no INSERT may be tried.

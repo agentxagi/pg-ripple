@@ -20,14 +20,16 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
   BGP and property-path resolvers read a predicate with no catalog row as rare,
   which also covers the other writers that skip the catalog. Test:
   `v0147k_cwb_rule_predicate_catalog.sql`.
-- **A literal that is not stored yet no longer writes the dictionary from
-  `VALUES`, a property-path end or a `FILTER` comparison (FB-0441).** The query
-  failed in a read-only transaction and every new literal made the dictionary
-  grow. The literal now matches nothing until it is stored and is found when the
-  SQL runs after that, so a cached plan keeps working. Test:
-  `v0147l_read_only_literals.sql`. Literals and IRIs that end up in a result
-  (`BIND`, `IF`, `CONCAT`, `LANG()`, aggregates) still need an id and still write;
-  see `docs/valorbrain/PENDENCIAS.md` §15.
+- **A literal that is not stored yet no longer writes the dictionary from a
+  property-path end, a `FILTER` comparison against a stored term, or `VALUES` in
+  a read-only transaction (FB-0441).** The query failed in a read-only
+  transaction and every new literal made the dictionary grow. The literal now
+  matches nothing until it is stored and is found when the SQL runs after that,
+  so a cached plan keeps working. A `VALUES` cell is data as well (`GROUP_CONCAT`
+  over it returns the literal), so in a read-write transaction its literal still
+  gets an id. Test: `v0147l_read_only_literals.sql`. Literals and IRIs that end
+  up in a result (`BIND`, `IF`, `CONCAT`, `LANG()`, aggregates) still need an id
+  and still write; see `docs/valorbrain/PENDENCIAS.md` §15.
 - **`catch_unwind` around SPI no longer swallows a PostgreSQL error in the
   SHACL-SPARQL constraint, the JSON writeback queue and `bulk_update_confidence`
   (FB-0447).** Same defect as FB-0377: the SPI call that raised the ERROR never
