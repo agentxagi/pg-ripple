@@ -16,6 +16,20 @@ pub(crate) fn get_dedicated_vp_table(predicate_id: i64) -> Option<String> {
     .unwrap_or(None)
 }
 
+/// Tail of a statement that writes into `vp_rare` through a data-modifying CTE named
+/// `ins` that `RETURNING p`: it gives each predicate the statement really inserted a
+/// catalog row and adds the number of rows to its counter, like `insert_triple`
+/// does row by row.  A predicate with a table of its own keeps the counter it has
+/// (FB-0461; the CONSTRUCT writer of FB-0439 has the same shape inline).
+pub(crate) const REGISTER_INSERTED_RARE_PREDICATES_SQL: &str = "\
+    INSERT INTO _pg_ripple.predicates (id, table_oid, triple_count) \
+    SELECT p, NULL, count(*)::bigint FROM ins \
+    WHERE NOT EXISTS (SELECT 1 FROM _pg_ripple.predicates d \
+                      WHERE d.id = ins.p AND d.table_oid IS NOT NULL) \
+    GROUP BY p \
+    ON CONFLICT (id) DO UPDATE \
+        SET triple_count = _pg_ripple.predicates.triple_count + EXCLUDED.triple_count";
+
 /// Insert a row into `_pg_ripple.vp_rare` and update the predicate count.
 /// Returns the SID, or 0 if the quad already exists (duplicate no-op).
 pub(crate) fn insert_into_vp_rare(p_id: i64, s_id: i64, o_id: i64, g: i64) -> i64 {

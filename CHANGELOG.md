@@ -10,6 +10,18 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 
 ### Fixed
 
+- **Entity resolution registers the predicates it writes into `vp_rare` and keeps
+  their counters (FB-0461).** `resolve_entities()` wrote its `owl:sameAs` triples
+  (stage 1) and its `resolvedAt` provenance triples (stage 5) into `vp_rare` and
+  never gave the predicates a row in `_pg_ripple.predicates`: the counter did not
+  move, the promotion to a table of its own never fired for them, and
+  `vacuum_vp_rare()` read them as dead. Both statements now end in the same
+  catalog upsert the CONSTRUCT writer uses (a predicate with a table of its own
+  keeps its counter; only rows really inserted are counted). Test:
+  `v0147o_er_writers_register_predicates.sql` (counters grow by the rows written
+  and return to their values when the graphs are cleared). The Datalog^L lattice
+  writer named in the ticket is not reachable from SQL and its `vp_rare` branch
+  names a conflict target (`p, s, g`) no index has, so it was left as it is.
 - **`vacuum_vp_rare()` runs, and removes only rows of a predicate the catalog
   counts as dead (FB-0460).** The function deleted the rows of each dead predicate
   through a read-only SPI call, so with at least one dead predicate it ended in
