@@ -10,6 +10,17 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 
 ### Fixed
 
+- **A property path with an IRI the store has never seen no longer writes the
+  dictionary in a read-only transaction (FB-0462, path end).** `<new> <p>+ ?o` and
+  `?s <p>* <new>` gave the IRI an id with `pg_ripple.encode_term()` and failed with
+  "cannot execute SELECT in a read-only transaction". The translator now looks the
+  IRI up when the SQL runs there: it matches nothing until it is stored, a path
+  that needs a step has no answer, the zero-length case still returns the IRI, and
+  the dictionary does not grow. A transaction that can write is unchanged. Test:
+  `v0147q_path_end_unknown_iri_readonly.sql`. The rest of FB-0462 (a computed term
+  in `BIND`/`IF`/`CONCAT`/aggregates, and a comparison against a computed term)
+  needs a way to return a value without a dictionary id and stays in
+  `docs/valorbrain/PENDENCIAS.md`.
 - **`sh:sparql` runs: on the node shape, inside `sh:property`, and with the query
   read without its quotes (FB-0459).** A SHACL-SPARQL constraint was stored and
   never executed by SQL. `validate()` dispatched constraints only for property

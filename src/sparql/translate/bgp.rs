@@ -36,6 +36,16 @@ pub(crate) fn ground_term_sql_for_path(term: &TermPattern, ctx: &mut Ctx) -> Opt
         TermPattern::NamedNode(nn) => {
             if let Some(id) = ctx.encode_iri(nn.as_str()) {
                 Some(id.to_string())
+            } else if crate::sparql::sqlgen::read_only_transaction() {
+                // The store has never seen this IRI and a read-only transaction cannot
+                // give it an id (FB-0462): it is looked up when the SQL runs and
+                // matches nothing until it is stored, so a path that needs a step
+                // (`p+`, `p`) from or to it has no answer.  Zero-length paths
+                // (`p*`, `p?`) still return the IRI itself (v0147q).
+                Some(format!(
+                    "COALESCE({}, 0)",
+                    dictionary::lookup_sql(nn.as_str(), dictionary::KIND_IRI)
+                ))
             } else {
                 let iri = nn.as_str().replace('\'', "''");
                 Some(format!("pg_ripple.encode_term('{iri}', 0::int2)"))

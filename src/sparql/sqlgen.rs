@@ -213,7 +213,7 @@ pub(crate) fn build_all_predicates_union(graph_filter: Option<i64>, svc_excl: &s
 
 /// Whether this transaction cannot write (`SET TRANSACTION READ ONLY`,
 /// `default_transaction_read_only`, a standby).
-fn read_only_transaction() -> bool {
+pub(crate) fn read_only_transaction() -> bool {
     // SAFETY: reads backend globals that the transaction machinery maintains, on
     // the backend's only thread.
     unsafe { pgrx::pg_sys::XactReadOnly || pgrx::pg_sys::RecoveryInProgress() }
