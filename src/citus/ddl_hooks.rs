@@ -7,6 +7,18 @@ use pgrx::prelude::*;
 pub fn distribute_vp_delta(pred_id: i64, colocate_with: &str) {
     let delta = format!("_pg_ripple.vp_{pred_id}_delta");
 
+    // `create_distributed_table()` exists only with the Citus extension.  With
+    // `pg_ripple.citus_sharding_enabled = on` and no Citus the call raised
+    // "function create_distributed_table(...) does not exist" and aborted the load
+    // or the merge that promoted the predicate; the table is just not distributed.
+    if !super::is_citus_loaded() {
+        pgrx::warning!(
+            "pg_ripple.citus_sharding_enabled is on but the Citus extension is not installed: \
+             {delta} is not distributed"
+        );
+        return;
+    }
+
     // Step 1: REPLICA IDENTITY FULL (must come before create_distributed_table).
     Spi::run_with_args(&format!("ALTER TABLE {delta} REPLICA IDENTITY FULL"), &[])
         .unwrap_or_else(|e| pgrx::warning!("REPLICA IDENTITY FULL {delta}: {e}"));

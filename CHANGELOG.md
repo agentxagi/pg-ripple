@@ -10,6 +10,14 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 
 ### Fixed
 
+- **Promoting a predicate with `pg_ripple.citus_sharding_enabled = on` and no Citus
+  no longer aborts the load.** `distribute_vp_delta()` called
+  `create_distributed_table()` without checking that the Citus extension is
+  installed, so the load or merge that crossed the promotion threshold ended in
+  `ERROR: function create_distributed_table(unknown, unknown, colocate_with =>
+  unknown) does not exist` (the Datalog convergence suite hit it). It now warns
+  and leaves the table local when Citus is not installed. Test:
+  `v0147r_promotion_sharding_guc_without_citus.sql`.
 - **A property path with an IRI the store has never seen no longer writes the
   dictionary in a read-only transaction (FB-0462, path end).** `<new> <p>+ ?o` and
   `?s <p>* <new>` gave the IRI an id with `pg_ripple.encode_term()` and failed with
