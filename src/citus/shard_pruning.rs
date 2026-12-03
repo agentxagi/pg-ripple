@@ -464,9 +464,9 @@ pub fn vacuum_vp_rare_impl() -> Vec<(i64, i64)> {
     let mut results: Vec<(i64, i64)> = Vec::new();
     for pred_id in dead_preds {
         let count_sql = format!("DELETE FROM _pg_ripple.vp_rare WHERE p = {pred_id} RETURNING 1");
-        let deleted: i64 = Spi::connect(|c| {
-            c.select(&count_sql, None, &[])
-                .map(|rows| rows.count() as i64)
+        let deleted: i64 = Spi::connect_mut(|c| {
+            c.update(&count_sql, None, &[])
+                .map(|rows| rows.len() as i64)
                 .unwrap_or(0)
         });
         if deleted > 0 {

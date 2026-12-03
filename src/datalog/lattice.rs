@@ -342,12 +342,9 @@ pub fn compile_lattice_rule_to_sql(
 
     let sql = if has_dedicated {
         format!(
-            "WITH _lat_new AS ( \
-                 {body_sql} \
-             ) \
-             INSERT INTO {target_table} (s, o, g, source) \
+            "INSERT INTO {target_table} (s, o, g, source) \
              SELECT {subject_col}, {value_col}, {graph_id}, 1 \
-             FROM _lat_new \
+             FROM ({body_sql}) AS _lat_new \
              ON CONFLICT (s, g) DO UPDATE \
                  SET o = {join_fn}(EXCLUDED.o, {target_table}.o) \
                  WHERE {target_table}.o IS DISTINCT FROM \
@@ -355,12 +352,9 @@ pub fn compile_lattice_rule_to_sql(
         )
     } else {
         format!(
-            "WITH _lat_new AS ( \
-                 {body_sql} \
-             ) \
-             INSERT INTO _pg_ripple.vp_rare (p, s, o, g, source) \
+            "INSERT INTO _pg_ripple.vp_rare (p, s, o, g, source) \
              SELECT {head_pred_id}, {subject_col}, {value_col}, {graph_id}, 1 \
-             FROM _lat_new \
+             FROM ({body_sql}) AS _lat_new \
              ON CONFLICT (p, s, g) DO UPDATE \
                  SET o = {join_fn}(EXCLUDED.o, _pg_ripple.vp_rare.o) \
                  WHERE _pg_ripple.vp_rare.o IS DISTINCT FROM \
@@ -406,12 +400,36 @@ pub fn run_lattice_fixpoint(rule_sqls: &[String]) -> (i64, i64) {
 
         let mut round_changes: i64 = 0;
         for sql in rule_sqls {
-            let rows = Spi::get_one::<i64>(&format!(
-                "WITH _lat_exec AS ({sql} RETURNING 1) \
-                 SELECT count(*)::bigint FROM _lat_exec"
-            ))
-            .unwrap_or(None)
-            .unwrap_or(0);
+            let sql = sql.trim().trim_end_matches(';');
+            // Register newly inserted vp_rare head predicates in _pg_ripple.predicates
+            // and keep triple_count accurate (FB-0461): count only true INSERTs (xmax = 0),
+            // never ON CONFLICT DO UPDATE row updates, and skip predicates that already
+            // own a dedicated VP table.
+            let exec_sql = if sql.contains("INSERT INTO _pg_ripple.vp_rare ")
+                || sql.contains("INSERT INTO _pg_ripple.vp_rare(")
+            {
+                format!(
+                    "WITH _lat_exec AS ({sql} RETURNING p, (xmax = 0) AS is_insert), \
+                          _lat_cat AS ( \
+                              INSERT INTO _pg_ripple.predicates (id, table_oid, triple_count) \
+                              SELECT p, NULL, count(*)::bigint \
+                              FROM _lat_exec \
+                              WHERE is_insert \
+                                AND NOT EXISTS (SELECT 1 FROM _pg_ripple.predicates d \
+                                                WHERE d.id = _lat_exec.p AND d.table_oid IS NOT NULL) \
+                              GROUP BY p \
+                              ON CONFLICT (id) DO UPDATE \
+                                  SET triple_count = _pg_ripple.predicates.triple_count + EXCLUDED.triple_count \
+                          ) \
+                     SELECT count(*)::bigint FROM _lat_exec"
+                )
+            } else {
+                format!(
+                    "WITH _lat_exec AS ({sql} RETURNING 1) \
+                     SELECT count(*)::bigint FROM _lat_exec"
+                )
+            };
+            let rows = Spi::get_one::<i64>(&exec_sql).unwrap_or(None).unwrap_or(0);
             round_changes += rows;
         }
 

@@ -491,14 +491,25 @@ fn run_symbolic_blocking(
                WHERE vp1.g = pg_ripple.encode_term($1, 0::smallint)
                  AND vp2.g = pg_ripple.encode_term($2, 0::smallint)
                  AND vp1.s != vp2.s
+             ),
+             ins AS (
+               INSERT INTO _pg_ripple.vp_rare (s, p, o, g)
+               SELECT sv.s1,
+                      pg_ripple.encode_term('{owl_sameas_iri}', 0::smallint),
+                      sv.s2,
+                      pg_ripple.encode_term($1, 0::smallint)
+               FROM shared_values sv
+               ON CONFLICT DO NOTHING
+               RETURNING p
              )
-             INSERT INTO _pg_ripple.vp_rare (s, p, o, g)
-             SELECT sv.s1,
-                    pg_ripple.encode_term('{owl_sameas_iri}', 0::smallint),
-                    sv.s2,
-                    pg_ripple.encode_term($1, 0::smallint)
-             FROM shared_values sv
-             ON CONFLICT DO NOTHING"
+             INSERT INTO _pg_ripple.predicates (id, table_oid, triple_count)
+             SELECT p, NULL, count(*)::bigint
+             FROM ins
+             WHERE NOT EXISTS (SELECT 1 FROM _pg_ripple.predicates d
+                               WHERE d.id = ins.p AND d.table_oid IS NOT NULL)
+             GROUP BY p
+             ON CONFLICT (id) DO UPDATE
+                 SET triple_count = _pg_ripple.predicates.triple_count + EXCLUDED.triple_count"
         );
         if let Err(e) = Spi::run_with_args(
             &ifp_sql,
@@ -642,16 +653,27 @@ fn annotate_provenance(source_graph: &str, _target_graph: &str) {
     // Uses the statement ID (vr.i) as the subject of the annotation triple, and
     // the current timestamp (from PostgreSQL now()) as the lexical value.
     let _ = Spi::run_with_args(
-        "INSERT INTO _pg_ripple.vp_rare (s, p, o, g)
-         SELECT vr.i,
-                pg_ripple.encode_term($3, 0::smallint),
-                pg_ripple.encode_term(now()::text, 2::smallint),
-                pg_ripple.encode_term($1, 0::smallint)
-         FROM _pg_ripple.vp_rare vr
-         JOIN _pg_ripple.dictionary dp ON dp.id = vr.p
-         WHERE dp.value = $2
-           AND vr.g = pg_ripple.encode_term($1, 0::smallint)
-         ON CONFLICT DO NOTHING",
+        "WITH ins AS (
+           INSERT INTO _pg_ripple.vp_rare (s, p, o, g)
+           SELECT vr.i,
+                  pg_ripple.encode_term($3, 0::smallint),
+                  pg_ripple.encode_term(now()::text, 2::smallint),
+                  pg_ripple.encode_term($1, 0::smallint)
+           FROM _pg_ripple.vp_rare vr
+           JOIN _pg_ripple.dictionary dp ON dp.id = vr.p
+           WHERE dp.value = $2
+             AND vr.g = pg_ripple.encode_term($1, 0::smallint)
+           ON CONFLICT DO NOTHING
+           RETURNING p
+         )
+         INSERT INTO _pg_ripple.predicates (id, table_oid, triple_count)
+         SELECT p, NULL, count(*)::bigint
+         FROM ins
+         WHERE NOT EXISTS (SELECT 1 FROM _pg_ripple.predicates d
+                           WHERE d.id = ins.p AND d.table_oid IS NOT NULL)
+         GROUP BY p
+         ON CONFLICT (id) DO UPDATE
+             SET triple_count = _pg_ripple.predicates.triple_count + EXCLUDED.triple_count",
         &[
             DatumWithOid::from(source_graph),
             DatumWithOid::from(owl_sameas_iri),

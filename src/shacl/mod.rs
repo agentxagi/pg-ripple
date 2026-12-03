@@ -15,6 +15,8 @@ pub mod af_rules;
 pub mod constraints;
 pub mod hints;
 pub mod parser;
+#[cfg(test)]
+mod parser_tests;
 pub mod spi;
 pub mod validator;
 

@@ -78,15 +78,57 @@ pub(super) fn parse_shacl_turtle(data_raw: &str) -> Result<Vec<Shape>, String> {
     Ok(shapes)
 }
 
-/// Split `s` on `;` at bracket-depth 0.
+/// Split `s` on `;` at bracket-depth 0, respecting string literals and `<IRI>` tokens.
 pub(super) fn split_on_semicolon_top_level(s: &str) -> Vec<&str> {
     let mut parts: Vec<&str> = Vec::new();
     let bytes = s.as_bytes();
     let mut depth = 0usize;
+    let mut in_iri = false;
+    let mut string_delim: Option<&[u8]> = None;
     let mut start = 0usize;
+    let mut i = 0usize;
 
-    for (i, &b) in bytes.iter().enumerate() {
-        match b {
+    while i < bytes.len() {
+        if let Some(delim) = string_delim {
+            if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if bytes[i..].starts_with(delim) {
+                string_delim = None;
+                i += delim.len();
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if in_iri {
+            if bytes[i] == b'>' {
+                in_iri = false;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i..].starts_with(b"\"\"\"") {
+            string_delim = Some(b"\"\"\"");
+            i += 3;
+            continue;
+        }
+        if bytes[i..].starts_with(b"'''") {
+            string_delim = Some(b"'''");
+            i += 3;
+            continue;
+        }
+        match bytes[i] {
+            b'"' => {
+                string_delim = Some(b"\"");
+            }
+            b'\'' => {
+                string_delim = Some(b"'");
+            }
+            b'<' => {
+                in_iri = true;
+            }
             b'[' => depth += 1,
             b']' => depth = depth.saturating_sub(1),
             b';' if depth == 0 => {
@@ -95,6 +137,7 @@ pub(super) fn split_on_semicolon_top_level(s: &str) -> Vec<&str> {
             }
             _ => {}
         }
+        i += 1;
     }
     parts.push(&s[start..]);
     parts
@@ -105,40 +148,64 @@ pub(super) fn split_turtle_statements(flat: &str) -> Vec<&str> {
     let mut result: Vec<&str> = Vec::new();
     let bytes = flat.as_bytes();
     let mut depth = 0usize;
-    let mut in_string = false;
+    let mut string_delim: Option<&[u8]> = None;
     let mut in_iri = false;
     let mut start = 0usize;
 
     let mut i = 0;
     while i < bytes.len() {
+        if let Some(delim) = string_delim {
+            if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if bytes[i..].starts_with(delim) {
+                string_delim = None;
+                i += delim.len();
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        if in_iri {
+            if bytes[i] == b'>' {
+                in_iri = false;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i..].starts_with(b"\"\"\"") {
+            string_delim = Some(b"\"\"\"");
+            i += 3;
+            continue;
+        }
+        if bytes[i..].starts_with(b"'''") {
+            string_delim = Some(b"'''");
+            i += 3;
+            continue;
+        }
         match bytes[i] {
-            b'<' if !in_string && !in_iri => {
+            b'<' => {
                 in_iri = true;
                 i += 1;
             }
-            b'>' if in_iri => {
-                in_iri = false;
+            b'"' => {
+                string_delim = Some(b"\"");
                 i += 1;
             }
-            b'"' if !in_string && !in_iri => {
-                in_string = true;
+            b'\'' => {
+                string_delim = Some(b"'");
                 i += 1;
             }
-            b'"' if in_string => {
-                if i > 0 && bytes[i - 1] != b'\\' {
-                    in_string = false;
-                }
-                i += 1;
-            }
-            b'[' if !in_string && !in_iri => {
+            b'[' => {
                 depth += 1;
                 i += 1;
             }
-            b']' if !in_string && !in_iri => {
+            b']' => {
                 depth = depth.saturating_sub(1);
                 i += 1;
             }
-            b'.' if !in_string && !in_iri && depth == 0 => {
+            b'.' if depth == 0 => {
                 let segment = flat[start..i].trim();
                 if !segment.is_empty() {
                     result.push(&flat[start..i]);
@@ -386,6 +453,9 @@ pub(super) fn parse_shape_statement(
                 let shape_iris = parse_list_values(obj_rest.trim(), prefixes)?;
                 constraints.push(ShapeConstraint::Xone(shape_iris));
             }
+            "http://www.w3.org/ns/shacl#sparql" => {
+                constraints.push(parse_sparql_constraint(obj_rest.trim(), prefixes)?);
+            }
             "http://www.w3.org/ns/shacl#minExclusive" => {
                 let val = expand_literal_or_iri(obj_rest.trim(), prefixes)?;
                 constraints.push(ShapeConstraint::MinExclusive(val));
@@ -401,13 +471,6 @@ pub(super) fn parse_shape_statement(
             "http://www.w3.org/ns/shacl#maxInclusive" => {
                 let val = expand_literal_or_iri(obj_rest.trim(), prefixes)?;
                 constraints.push(ShapeConstraint::MaxInclusive(val));
-            }
-            "http://www.w3.org/ns/shacl#sparql" => {
-                let sparql_query = obj_rest.trim().to_owned();
-                constraints.push(ShapeConstraint::SparqlConstraint {
-                    sparql_query,
-                    message: None,
-                });
             }
             // v0.106.0: sh:validFor "P1Y"^^xsd:duration
             "http://www.w3.org/ns/shacl#validFor" => {
@@ -452,7 +515,7 @@ pub(super) fn parse_property_shape(
         ));
     };
 
-    let po_pairs: Vec<&str> = inner.split(';').collect();
+    let po_pairs: Vec<&str> = split_on_semicolon_top_level(inner);
     let mut path_iri: Option<String> = None;
     let mut constraints: Vec<ShapeConstraint> = Vec::new();
     let mut shape_iri = format!("_blank_{}", uuid_short());
@@ -600,6 +663,9 @@ pub(super) fn parse_property_shape(
                 let shape_iris = parse_list_values(obj_rest.trim(), prefixes)?;
                 constraints.push(ShapeConstraint::Xone(shape_iris));
             }
+            "http://www.w3.org/ns/shacl#sparql" => {
+                constraints.push(parse_sparql_constraint(obj_rest.trim(), prefixes)?);
+            }
             "http://www.w3.org/ns/shacl#minExclusive" => {
                 let val = expand_literal_or_iri(obj_rest.trim(), prefixes)?;
                 constraints.push(ShapeConstraint::MinExclusive(val));
@@ -640,22 +706,156 @@ pub(super) fn parse_property_shape(
     }))
 }
 
-/// Extract the string value from a Turtle string literal `"..."` or `'...'`.
+/// Parse a `sh:sparql` constraint object, accepting either:
+/// - a direct string literal (`"SELECT ..."` / `"""SELECT ..."""`), or
+/// - a W3C SHACL-SPARQL blank-node block (`[ a sh:SPARQLConstraint ; sh:select "..." ; sh:message "..." ]`).
+///
+/// Any Turtle `@prefix` declarations referenced in the SPARQL query that are not
+/// already declared via `PREFIX <name>:` inside the query are prepended so that
+/// shapes written with Turtle prefixes execute without undefined-prefix errors.
+pub(super) fn parse_sparql_constraint(
+    token: &str,
+    prefixes: &std::collections::HashMap<String, String>,
+) -> Result<ShapeConstraint, String> {
+    let trimmed = token.trim();
+    let (raw_query, message) = if trimmed.starts_with('[') && trimmed.ends_with(']') {
+        let inner = trimmed[1..trimmed.len() - 1].trim();
+        let mut select_query: Option<String> = None;
+        let mut msg: Option<String> = None;
+        for pair in split_on_semicolon_top_level(inner) {
+            let pair = pair.trim();
+            if pair.is_empty() {
+                continue;
+            }
+            let (pred_tok, obj_rest) = match pair.find(char::is_whitespace) {
+                Some(i) => (pair[..i].trim(), pair[i..].trim()),
+                None => continue,
+            };
+            let pred_iri = expand_iri(pred_tok, prefixes)?;
+            match pred_iri.as_str() {
+                "http://www.w3.org/ns/shacl#select" => {
+                    select_query = Some(extract_string_literal(obj_rest)?);
+                }
+                "http://www.w3.org/ns/shacl#message" => {
+                    msg = Some(extract_string_literal(obj_rest)?);
+                }
+                _ => {}
+            }
+        }
+        let q =
+            select_query.ok_or_else(|| "sh:sparql blank node is missing sh:select".to_owned())?;
+        (q, msg)
+    } else {
+        let q = extract_string_literal(trimmed).unwrap_or_else(|_| trimmed.to_owned());
+        (q, None)
+    };
+
+    let sparql_query = prepend_missing_sparql_prefixes(&raw_query, prefixes);
+    Ok(ShapeConstraint::SparqlConstraint {
+        sparql_query,
+        message,
+    })
+}
+
+fn prepend_missing_sparql_prefixes(
+    query: &str,
+    prefixes: &std::collections::HashMap<String, String>,
+) -> String {
+    let query_lower = query.to_ascii_lowercase();
+    let mut keys: Vec<&String> = prefixes.keys().collect();
+    keys.sort();
+
+    let mut decls = String::new();
+    for k in keys {
+        if k.is_empty() {
+            continue;
+        }
+        let needle = format!("{k}:");
+        if !query.contains(&needle) {
+            continue;
+        }
+        let decl_check = format!("prefix {}:", k.to_ascii_lowercase());
+        if query_lower.contains(&decl_check) {
+            continue;
+        }
+        if let Some(iri) = prefixes.get(k) {
+            decls.push_str(&format!("PREFIX {k}: <{iri}>\n"));
+        }
+    }
+    if decls.is_empty() {
+        query.to_owned()
+    } else {
+        format!("{decls}{query}")
+    }
+}
+
+/// Extract the string value from a Turtle string literal:
+/// `"""..."""`, `'''...'''`, `"..."`, or `'...'`, unescaping standard Turtle
+/// backslash escapes (`\"`, `\'`, `\\`, `\n`, `\r`, `\t`).
 pub(super) fn extract_string_literal(token: &str) -> Result<String, String> {
     let token = token.trim();
-    if let Some(inner) = token.strip_prefix('"') {
-        let end = inner
-            .find('"')
-            .ok_or_else(|| format!("unterminated string literal: '{token}'"))?;
-        return Ok(inner[..end].to_owned());
+    for delim in ["\"\"\"", "'''"] {
+        if let Some(rest) = token.strip_prefix(delim) {
+            if let Some(end) = rest.find(delim) {
+                return Ok(unescape_turtle_str(&rest[..end]));
+            }
+            return Err(format!("unterminated long string literal: '{token}'"));
+        }
     }
-    if let Some(inner) = token.strip_prefix('\'') {
-        let end = inner
-            .find('\'')
-            .ok_or_else(|| format!("unterminated string literal: '{token}'"))?;
-        return Ok(inner[..end].to_owned());
+    let quote = match token.chars().next() {
+        Some('"') => '"',
+        Some('\'') => '\'',
+        _ => return Err(format!("expected string literal, got: '{token}'")),
+    };
+    let mut out = String::new();
+    let mut chars = token[1..].chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('"') => out.push('"'),
+                Some('\'') => out.push('\''),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => return Err(format!("unterminated escape in string literal: '{token}'")),
+            }
+        } else if c == quote {
+            return Ok(out);
+        } else {
+            out.push(c);
+        }
     }
-    Err(format!("expected string literal, got: '{token}'"))
+    Err(format!("unterminated string literal: '{token}'"))
+}
+
+fn unescape_turtle_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('"') => out.push('"'),
+                Some('\'') => out.push('\''),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// Parse a Turtle `( v1 v2 ... )` list into individual IRI strings.

@@ -79,6 +79,28 @@ fn node_satisfies_constraint(
         ShapeConstraint::Not(shape_iri) => {
             !node_conforms_to_shape_depth(node_id, shape_iri, graph_id, all_shapes, depth + 1)
         }
+        ShapeConstraint::SparqlConstraint {
+            sparql_query,
+            message,
+        } => {
+            let mut viols = Vec::new();
+            let args = constraints::ConstraintArgs {
+                focus: node_id,
+                count: 0,
+                path_id: 0,
+                graph_id,
+                shape_iri: "",
+                path_iri: "",
+                all_shapes,
+            };
+            constraints::sparql_constraint::check_sparql_constraint(
+                sparql_query,
+                message.as_deref(),
+                &args,
+                &mut viols,
+            );
+            viols.is_empty()
+        }
         _ => true,
     }
 }
@@ -176,6 +198,40 @@ pub fn run_validate(graph: Option<&str>) -> pgrx::JsonB {
                                 "constraint": "sh:not",
                                 "message":    format!("focus node must not conform to shape <{ref_shape_iri}>"),
                                 "severity":   "Violation"
+                            }));
+                        }
+                    }
+                }
+                ShapeConstraint::SparqlConstraint {
+                    sparql_query,
+                    message,
+                } => {
+                    for &focus in &focus_nodes {
+                        let mut viols = Vec::new();
+                        let args = constraints::ConstraintArgs {
+                            focus,
+                            count: 0,
+                            path_id: 0,
+                            graph_id,
+                            shape_iri: &shape.shape_iri,
+                            path_iri: "",
+                            all_shapes: &shapes,
+                        };
+                        constraints::sparql_constraint::check_sparql_constraint(
+                            sparql_query,
+                            message.as_deref(),
+                            &args,
+                            &mut viols,
+                        );
+                        for v in viols {
+                            conforms = false;
+                            all_violations.push(serde_json::json!({
+                                "focusNode": v.focus_node,
+                                "shapeIRI":  v.shape_iri,
+                                "path":      v.path,
+                                "constraint": v.constraint,
+                                "message":   v.message,
+                                "severity":  v.severity
                             }));
                         }
                     }

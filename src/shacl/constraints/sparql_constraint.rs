@@ -10,6 +10,29 @@
 
 use super::{ConstraintArgs, Violation};
 
+/// Bind `$this` to `focus_iri` in a SHACL-SPARQL SELECT query.
+///
+/// - When `$this` only appears in the query body (`SELECT ?v WHERE { $this ... }`),
+///   substitutes `<focus_iri>` directly.
+/// - When `$this` also appears in the `SELECT` projection (`SELECT $this WHERE { ... }`,
+///   standard W3C SHACL-SPARQL syntax), rewrites `$this` in the projection to `?this`,
+///   substitutes `$this` in the body with `<focus_iri>`, and injects
+///   `BIND(<focus_iri> AS ?this)` inside the outer `WHERE { ... }` block so the
+///   resulting query is valid SPARQL 1.1.
+pub(crate) fn bind_focus_node(sparql_query: &str, focus_iri: &str) -> String {
+    let iri_token = format!("<{focus_iri}>");
+    if let Some(brace_pos) = sparql_query.find('{') {
+        let header = &sparql_query[..brace_pos];
+        if header.contains("$this") {
+            let new_header = header.replace("$this", "?this");
+            let body = &sparql_query[brace_pos + 1..];
+            let new_body = body.replace("$this", &iri_token);
+            return format!("{new_header}{{ BIND({iri_token} AS ?this) . {new_body}");
+        }
+    }
+    sparql_query.replace("$this", &iri_token)
+}
+
 /// Check a `sh:SPARQLConstraintComponent` constraint.
 ///
 /// The `sparql_query` must be a complete SPARQL SELECT query.  The focus-node
@@ -25,8 +48,8 @@ pub(crate) fn check_sparql_constraint(
     let focus_iri =
         crate::dictionary::decode(args.focus).unwrap_or_else(|| format!("_id_{}", args.focus));
 
-    // Substitute `$this` with the encoded focus-node IRI.
-    let bound_query = sparql_query.replace("$this", &format!("<{focus_iri}>"));
+    // Substitute `$this` with the focus-node IRI (preserving valid SELECT syntax).
+    let bound_query = bind_focus_node(sparql_query, &focus_iri);
 
     // Execute the bound SPARQL query via the SPARQL engine.  A query that cannot
     // run must not stop the validation, so it runs in a subtransaction: its
@@ -64,7 +87,7 @@ pub(crate) fn check_sparql_constraint(
         violations.push(Violation {
             focus_node: focus_iri.clone(),
             shape_iri: args.shape_iri.to_owned(),
-            path: Some(args.path_iri.to_owned()),
+            path: (!args.path_iri.is_empty()).then(|| args.path_iri.to_owned()),
             constraint: "sh:SPARQLConstraintComponent".to_owned(),
             message: message
                 .map(|m| m.to_owned())
