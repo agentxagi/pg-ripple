@@ -10,6 +10,15 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 
 ### Fixed
 
+- **`vacuum_vp_rare()` runs, and removes only rows of a predicate the catalog
+  counts as dead (FB-0460).** The function deleted the rows of each dead predicate
+  through a read-only SPI call, so with at least one dead predicate it ended in
+  `ERROR: DELETE is not allowed in a non-volatile function`. The DELETE now runs
+  read-write. A predicate with rows in `vp_rare` and no catalog row at all is no
+  longer read as dead: those are live triples a writer put there without
+  registering the predicate, and removing them would lose data. Dead means the
+  catalog has a row for the predicate and counts zero (or less) triples for it.
+  Test: `v0147n_vacuum_vp_rare_dead_predicate.sql`.
 - **A CONSTRUCT rule registers the predicate it writes (FB-0439).** The rule
   writer inserted its derived triples straight into `vp_rare` and never gave a
   predicate that was new to the store a row in `_pg_ripple.predicates`. The
