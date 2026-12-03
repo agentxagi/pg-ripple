@@ -10,6 +10,22 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 
 ### Fixed
 
+- **`sh:sparql` runs: on the node shape, inside `sh:property`, and with the query
+  read without its quotes (FB-0459).** A SHACL-SPARQL constraint was stored and
+  never executed by SQL. `validate()` dispatched constraints only for property
+  shapes, so a `sh:sparql` on a node shape reported `conforms: true` without
+  running the query; inside `sh:property [ ... ]` it was not read at all (the shape
+  listed no constraint); and the parser kept the quotes of the string literal, so
+  the query began with a quote and `spargebra` refused it (PT481). Now the query
+  runs once per focus node with `$this` bound and a row it returns is a violation
+  (`sh:SPARQLConstraintComponent`, path `null` on a node shape). Both the literal
+  form (`sh:sparql "SELECT ..."`) and the SHACL-SPARQL blank node
+  (`sh:sparql [ sh:select "..." ; sh:message "..." ]`) are read, in both places,
+  with `"..."`, `'...'`, `"""..."""` and `'''...'''` literals; a `;` or a bracket
+  inside the query no longer splits the statement. A query that cannot run still
+  does not stop the validation (PT481 warning), so `shacl_sparql_constraint` and
+  `v079_shacl_sparql_rule`, whose queries use an undeclared prefix, now print that
+  warning. Test: `v0147p_shacl_sparql_constraint_runs.sql`.
 - **Entity resolution registers the predicates it writes into `vp_rare` and keeps
   their counters (FB-0461).** `resolve_entities()` wrote its `owl:sameAs` triples
   (stage 1) and its `resolvedAt` provenance triples (stage 5) into `vp_rare` and

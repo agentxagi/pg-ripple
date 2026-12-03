@@ -180,6 +180,44 @@ pub fn run_validate(graph: Option<&str>) -> pgrx::JsonB {
                         }
                     }
                 }
+                // sh:sparql on the node shape (FB-0459): the query runs once per focus
+                // node with $this bound, and a row it returns is a violation.  Only the
+                // property validation dispatched it before, so a node-level query was
+                // stored and never run.
+                ShapeConstraint::SparqlConstraint {
+                    sparql_query,
+                    message,
+                } => {
+                    for &focus in &focus_nodes {
+                        let args = constraints::ConstraintArgs {
+                            focus,
+                            count: 0,
+                            path_id: 0,
+                            graph_id,
+                            shape_iri: &shape.shape_iri,
+                            path_iri: "",
+                            all_shapes: &shapes,
+                        };
+                        let mut violations: Vec<Violation> = Vec::new();
+                        constraints::sparql_constraint::check_sparql_constraint(
+                            sparql_query,
+                            message.as_deref(),
+                            &args,
+                            &mut violations,
+                        );
+                        for v in violations {
+                            conforms = false;
+                            all_violations.push(serde_json::json!({
+                                "focusNode":  v.focus_node,
+                                "shapeIRI":   v.shape_iri,
+                                "path":       v.path,
+                                "constraint": v.constraint,
+                                "message":    v.message,
+                                "severity":   v.severity
+                            }));
+                        }
+                    }
+                }
                 _ => {}
             }
         }

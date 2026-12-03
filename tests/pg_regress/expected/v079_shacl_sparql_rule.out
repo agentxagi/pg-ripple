@@ -191,6 +191,9 @@ $SHACL$) AS mixed_shape_loaded;
 -- 5b. validate() with the mixed shape completes without error.
 SELECT count(*) >= 0 AS mixed_validate_ok
 FROM pg_ripple.validate();
+WARNING:  SHACL-SPARQL constraint query execution failed (PT481); shape=http://shacl-sparql-rule.test/MixedShape, focus=http://shacl-sparql-rule.test/Alice
+WARNING:  SHACL-SPARQL constraint query execution failed (PT481); shape=http://shacl-sparql-rule.test/MixedShape, focus=http://shacl-sparql-rule.test/Bob
+WARNING:  SHACL-SPARQL constraint query execution failed (PT481); shape=http://shacl-sparql-rule.test/MixedShape, focus=http://shacl-sparql-rule.test/Carlos
  mixed_validate_ok 
 -------------------
  t

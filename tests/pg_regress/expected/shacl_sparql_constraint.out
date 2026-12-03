@@ -63,8 +63,17 @@ SELECT pg_ripple.insert_triple(
 -- validate() must return a result without ERROR (may have 0 or more violations).
 SELECT count(*) >= 0 AS validate_ok
 FROM pg_ripple.validate();
+WARNING:  SHACL-SPARQL constraint query execution failed (PT481); shape=http://shacl-sparql.test/SparqlTestShape, focus=http://shacl-sparql.test/node1
  validate_ok 
 -------------
+ t
+(1 row)
+
+-- The shape stays loaded for the rest of the suite otherwise, and validate() now runs
+-- its query (FB-0459): drop it so the later tests see only their own shapes.
+SELECT pg_ripple.drop_shape('http://shacl-sparql.test/SparqlTestShape') >= 0 AS shape_dropped;
+ shape_dropped 
+---------------
  t
 (1 row)
 
