@@ -444,13 +444,20 @@ pub fn prune_hop(current_subjects: &ShardPruneSet, vp_table: &str) -> ShardPrune
 
 // ── v0.62.0: vp_rare cold-entry archival (CITUS-25) ─────────────────────────
 
-/// Remove predicate entries from `vp_rare` where the predicate has zero live
-/// triples (CITUS-25).  Returns the number of rows removed per predicate.
+/// Remove the `vp_rare` rows of predicates the catalog counts zero triples for
+/// (CITUS-25).  Returns `(predicate id, rows removed)` per cleaned predicate.
+///
+/// Dead means: `_pg_ripple.predicates` has a row for the predicate and its
+/// `triple_count` is not above zero.  A predicate with rows in `vp_rare` and NO
+/// catalog row is not dead, it is unknown: those rows are live triples that a
+/// writer never registered, and removing them would lose data (FB-0460).  The
+/// DELETE runs through a read-write SPI call: a read-only one fails with
+/// "DELETE is not allowed in a non-volatile function".
 pub fn vacuum_vp_rare_impl() -> Vec<(i64, i64)> {
     let sql = "SELECT DISTINCT p FROM _pg_ripple.vp_rare \
-               WHERE p NOT IN ( \
-                   SELECT id FROM _pg_ripple.predicates WHERE triple_count > 0 \
-               )";
+               WHERE p IN ( \
+                   SELECT id FROM _pg_ripple.predicates WHERE triple_count <= 0 \
+               ) ORDER BY p";
 
     let dead_preds: Vec<i64> = Spi::connect(|c| {
         c.select(sql, None, &[])
@@ -463,12 +470,13 @@ pub fn vacuum_vp_rare_impl() -> Vec<(i64, i64)> {
 
     let mut results: Vec<(i64, i64)> = Vec::new();
     for pred_id in dead_preds {
-        let count_sql = format!("DELETE FROM _pg_ripple.vp_rare WHERE p = {pred_id} RETURNING 1");
-        let deleted: i64 = Spi::connect(|c| {
-            c.select(&count_sql, None, &[])
-                .map(|rows| rows.count() as i64)
-                .unwrap_or(0)
-        });
+        let deleted: i64 = Spi::get_one_with_args::<i64>(
+            "WITH del AS (DELETE FROM _pg_ripple.vp_rare WHERE p = $1 RETURNING 1) \
+             SELECT count(*)::bigint FROM del",
+            &[pgrx::datum::DatumWithOid::from(pred_id)],
+        )
+        .unwrap_or_else(|e| pgrx::error!("vacuum_vp_rare: delete error: {e}"))
+        .unwrap_or(0);
         if deleted > 0 {
             results.push((pred_id, deleted));
         }

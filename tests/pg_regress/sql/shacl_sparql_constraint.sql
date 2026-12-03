@@ -49,6 +49,10 @@ SELECT pg_ripple.insert_triple(
 SELECT count(*) >= 0 AS validate_ok
 FROM pg_ripple.validate();
 
+-- The shape stays loaded for the rest of the suite otherwise, and validate() now runs
+-- its query (FB-0459): drop it so the later tests see only their own shapes.
+SELECT pg_ripple.drop_shape('http://shacl-sparql.test/SparqlTestShape') >= 0 AS shape_dropped;
+
 -- ── 5. schema_version contains 0.73.0 or later ───────────────────────────────
 SELECT version >= '0.73.0' AS version_correct
 FROM _pg_ripple.schema_version

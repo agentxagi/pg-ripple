@@ -79,14 +79,45 @@ pub(super) fn parse_shacl_turtle(data_raw: &str) -> Result<Vec<Shape>, String> {
 }
 
 /// Split `s` on `;` at bracket-depth 0.
+///
+/// A `;` or a bracket inside a string literal is text, not syntax (a `sh:sparql`
+/// query uses both): the scan skips `"..."`, `'...'` and their triple-quoted forms
+/// (FB-0459).
 pub(super) fn split_on_semicolon_top_level(s: &str) -> Vec<&str> {
     let mut parts: Vec<&str> = Vec::new();
     let bytes = s.as_bytes();
     let mut depth = 0usize;
     let mut start = 0usize;
+    // The quote that opened the string being skipped, and whether it is a triple quote.
+    let mut quote: Option<(u8, bool)> = None;
 
-    for (i, &b) in bytes.iter().enumerate() {
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some((q, long)) = quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                if !long {
+                    quote = None;
+                } else if bytes.get(i + 1) == Some(&q) && bytes.get(i + 2) == Some(&q) {
+                    quote = None;
+                    i += 2;
+                }
+            }
+            i += 1;
+            continue;
+        }
         match b {
+            b'"' | b'\'' => {
+                let long = bytes.get(i + 1) == Some(&b) && bytes.get(i + 2) == Some(&b);
+                quote = Some((b, long));
+                if long {
+                    i += 2;
+                }
+            }
             b'[' => depth += 1,
             b']' => depth = depth.saturating_sub(1),
             b';' if depth == 0 => {
@@ -95,6 +126,7 @@ pub(super) fn split_on_semicolon_top_level(s: &str) -> Vec<&str> {
             }
             _ => {}
         }
+        i += 1;
     }
     parts.push(&s[start..]);
     parts
@@ -403,11 +435,7 @@ pub(super) fn parse_shape_statement(
                 constraints.push(ShapeConstraint::MaxInclusive(val));
             }
             "http://www.w3.org/ns/shacl#sparql" => {
-                let sparql_query = obj_rest.trim().to_owned();
-                constraints.push(ShapeConstraint::SparqlConstraint {
-                    sparql_query,
-                    message: None,
-                });
+                constraints.push(parse_sparql_constraint(obj_rest, prefixes)?);
             }
             // v0.106.0: sh:validFor "P1Y"^^xsd:duration
             "http://www.w3.org/ns/shacl#validFor" => {
@@ -452,7 +480,7 @@ pub(super) fn parse_property_shape(
         ));
     };
 
-    let po_pairs: Vec<&str> = inner.split(';').collect();
+    let po_pairs: Vec<&str> = split_on_semicolon_top_level(inner);
     let mut path_iri: Option<String> = None;
     let mut constraints: Vec<ShapeConstraint> = Vec::new();
     let mut shape_iri = format!("_blank_{}", uuid_short());
@@ -484,6 +512,9 @@ pub(super) fn parse_property_shape(
             "http://www.w3.org/ns/shacl#name" => {
                 shape_iri =
                     extract_string_literal(obj_rest.trim()).unwrap_or_else(|_| shape_iri.clone());
+            }
+            "http://www.w3.org/ns/shacl#sparql" => {
+                constraints.push(parse_sparql_constraint(obj_rest, prefixes)?);
             }
             "http://www.w3.org/ns/shacl#minCount" => {
                 let n: i64 = obj_rest
@@ -656,6 +687,82 @@ pub(super) fn extract_string_literal(token: &str) -> Result<String, String> {
         return Ok(inner[..end].to_owned());
     }
     Err(format!("expected string literal, got: '{token}'"))
+}
+
+/// The text of a string literal in any of Turtle's four forms: `"..."`, `'...'`,
+/// `"""..."""` and `'''...'''`, with the `\"`, `\'`, `\\`, `\n`, `\t` and `\r`
+/// escapes of the short forms resolved.  A `^^datatype` or `@lang` after the closing
+/// quote is ignored.  `extract_string_literal` cuts at the first closing quote, which
+/// is wrong for a SPARQL query that holds quotes of its own (FB-0459).
+pub(super) fn extract_sparql_literal(token: &str) -> Result<String, String> {
+    let token = token.trim();
+    for q in ["\"\"\"", "'''"] {
+        if let Some(inner) = token.strip_prefix(q) {
+            let end = inner
+                .rfind(q)
+                .ok_or_else(|| format!("unterminated string literal: '{token}'"))?;
+            return Ok(inner[..end].trim().to_owned());
+        }
+    }
+    let mut chars = token.chars();
+    let quote = match chars.next() {
+        Some(c @ ('"' | '\'')) => c,
+        _ => return Err(format!("expected string literal, got: '{token}'")),
+    };
+    let mut out = String::new();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some(other) => out.push(other),
+                None => return Err(format!("unterminated string literal: '{token}'")),
+            },
+            c if c == quote => return Ok(out.trim().to_owned()),
+            c => out.push(c),
+        }
+    }
+    Err(format!("unterminated string literal: '{token}'"))
+}
+
+/// Parse the object of `sh:sparql`: either the string literal that holds the query
+/// (`sh:sparql "SELECT ..."`), or the SHACL-SPARQL blank node
+/// (`sh:sparql [ sh:select "SELECT ..." ; sh:message "..." ]`).  The query is kept
+/// without its quotes; `$this` is bound when it runs (FB-0459).
+pub(super) fn parse_sparql_constraint(
+    obj: &str,
+    prefixes: &std::collections::HashMap<String, String>,
+) -> Result<ShapeConstraint, String> {
+    let obj = obj.trim();
+    let inner = match obj.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        Some(inner) => inner,
+        None => {
+            return Ok(ShapeConstraint::SparqlConstraint {
+                sparql_query: extract_sparql_literal(obj)?,
+                message: None,
+            });
+        }
+    };
+    let mut select: Option<String> = None;
+    let mut message: Option<String> = None;
+    for pair in split_on_semicolon_top_level(inner) {
+        let pair = pair.trim();
+        let Some(i) = pair.find(char::is_whitespace) else {
+            continue;
+        };
+        let (pred_token, value) = (pair[..i].trim(), pair[i..].trim());
+        match expand_iri(pred_token, prefixes)?.as_str() {
+            "http://www.w3.org/ns/shacl#select" => select = Some(extract_sparql_literal(value)?),
+            "http://www.w3.org/ns/shacl#message" => message = Some(extract_sparql_literal(value)?),
+            _ => {}
+        }
+    }
+    let sparql_query = select.ok_or_else(|| "sh:sparql needs a sh:select query".to_owned())?;
+    Ok(ShapeConstraint::SparqlConstraint {
+        sparql_query,
+        message,
+    })
 }
 
 /// Parse a Turtle `( v1 v2 ... )` list into individual IRI strings.

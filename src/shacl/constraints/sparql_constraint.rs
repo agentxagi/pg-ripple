@@ -64,7 +64,8 @@ pub(crate) fn check_sparql_constraint(
         violations.push(Violation {
             focus_node: focus_iri.clone(),
             shape_iri: args.shape_iri.to_owned(),
-            path: Some(args.path_iri.to_owned()),
+            // A node shape has no path: the caller passes an empty `path_iri`.
+            path: (!args.path_iri.is_empty()).then(|| args.path_iri.to_owned()),
             constraint: "sh:SPARQLConstraintComponent".to_owned(),
             message: message
                 .map(|m| m.to_owned())

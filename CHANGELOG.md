@@ -10,6 +10,62 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 
 ### Fixed
 
+- **Promoting a predicate with `pg_ripple.citus_sharding_enabled = on` and no Citus
+  no longer aborts the load.** `distribute_vp_delta()` called
+  `create_distributed_table()` without checking that the Citus extension is
+  installed, so the load or merge that crossed the promotion threshold ended in
+  `ERROR: function create_distributed_table(unknown, unknown, colocate_with =>
+  unknown) does not exist` (the Datalog convergence suite hit it). It now warns
+  and leaves the table local when Citus is not installed. Test:
+  `v0147r_promotion_sharding_guc_without_citus.sql`.
+- **A property path with an IRI the store has never seen no longer writes the
+  dictionary in a read-only transaction (FB-0462, path end).** `<new> <p>+ ?o` and
+  `?s <p>* <new>` gave the IRI an id with `pg_ripple.encode_term()` and failed with
+  "cannot execute SELECT in a read-only transaction". The translator now looks the
+  IRI up when the SQL runs there: it matches nothing until it is stored, a path
+  that needs a step has no answer, the zero-length case still returns the IRI, and
+  the dictionary does not grow. A transaction that can write is unchanged. Test:
+  `v0147q_path_end_unknown_iri_readonly.sql`. The rest of FB-0462 (a computed term
+  in `BIND`/`IF`/`CONCAT`/aggregates, and a comparison against a computed term)
+  needs a way to return a value without a dictionary id and stays in
+  `docs/valorbrain/PENDENCIAS.md`.
+- **`sh:sparql` runs: on the node shape, inside `sh:property`, and with the query
+  read without its quotes (FB-0459).** A SHACL-SPARQL constraint was stored and
+  never executed by SQL. `validate()` dispatched constraints only for property
+  shapes, so a `sh:sparql` on a node shape reported `conforms: true` without
+  running the query; inside `sh:property [ ... ]` it was not read at all (the shape
+  listed no constraint); and the parser kept the quotes of the string literal, so
+  the query began with a quote and `spargebra` refused it (PT481). Now the query
+  runs once per focus node with `$this` bound and a row it returns is a violation
+  (`sh:SPARQLConstraintComponent`, path `null` on a node shape). Both the literal
+  form (`sh:sparql "SELECT ..."`) and the SHACL-SPARQL blank node
+  (`sh:sparql [ sh:select "..." ; sh:message "..." ]`) are read, in both places,
+  with `"..."`, `'...'`, `"""..."""` and `'''...'''` literals; a `;` or a bracket
+  inside the query no longer splits the statement. A query that cannot run still
+  does not stop the validation (PT481 warning), so `shacl_sparql_constraint` and
+  `v079_shacl_sparql_rule`, whose queries use an undeclared prefix, now print that
+  warning. Test: `v0147p_shacl_sparql_constraint_runs.sql`.
+- **Entity resolution registers the predicates it writes into `vp_rare` and keeps
+  their counters (FB-0461).** `resolve_entities()` wrote its `owl:sameAs` triples
+  (stage 1) and its `resolvedAt` provenance triples (stage 5) into `vp_rare` and
+  never gave the predicates a row in `_pg_ripple.predicates`: the counter did not
+  move, the promotion to a table of its own never fired for them, and
+  `vacuum_vp_rare()` read them as dead. Both statements now end in the same
+  catalog upsert the CONSTRUCT writer uses (a predicate with a table of its own
+  keeps its counter; only rows really inserted are counted). Test:
+  `v0147o_er_writers_register_predicates.sql` (counters grow by the rows written
+  and return to their values when the graphs are cleared). The Datalog^L lattice
+  writer named in the ticket is not reachable from SQL and its `vp_rare` branch
+  names a conflict target (`p, s, g`) no index has, so it was left as it is.
+- **`vacuum_vp_rare()` runs, and removes only rows of a predicate the catalog
+  counts as dead (FB-0460).** The function deleted the rows of each dead predicate
+  through a read-only SPI call, so with at least one dead predicate it ended in
+  `ERROR: DELETE is not allowed in a non-volatile function`. The DELETE now runs
+  read-write. A predicate with rows in `vp_rare` and no catalog row at all is no
+  longer read as dead: those are live triples a writer put there without
+  registering the predicate, and removing them would lose data. Dead means the
+  catalog has a row for the predicate and counts zero (or less) triples for it.
+  Test: `v0147n_vacuum_vp_rare_dead_predicate.sql`.
 - **A CONSTRUCT rule registers the predicate it writes (FB-0439).** The rule
   writer inserted its derived triples straight into `vp_rare` and never gave a
   predicate that was new to the store a row in `_pg_ripple.predicates`. The
