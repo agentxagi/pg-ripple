@@ -7,8 +7,8 @@
 use super::{
     VarMap, arith_op_sql, build_antijoin_on_cond, build_join_cond, build_not_exists_conds,
     compile_guard_sql, const_sql, cost_order_atoms, estimate_pred_cardinality, guard_fully_bound,
-    has_dedicated_vp, is_recursive_rule, render_comparison_term, resolve_predicate_id,
-    resolve_term_ref, skip_visible, vp_read_expr, vp_table,
+    has_dedicated_vp, is_closure_rule, is_recursive_rule, render_comparison_term,
+    resolve_predicate_id, resolve_term_ref, skip_visible, vp_read_expr, vp_table,
 };
 use crate::datalog::{Atom, BodyLiteral, Rule, Term};
 
@@ -95,7 +95,15 @@ fn compile_single_rule_inner(
         Term::Wildcard => "0".to_owned(),
     };
 
-    let is_recursive = is_recursive_rule(rule, head_pred);
+    // Only the closure shapes take the recursive compiler (FB-0510): it ignores the
+    // constants and the variable positions of every other rule.  A rule with a variable
+    // predicate stays on it, which reports the rule as unsupported.
+    let variable_predicate = rule
+        .body
+        .iter()
+        .any(|lit| matches!(lit, BodyLiteral::Positive(a) if matches!(a.p, Term::Var(_))));
+    let is_recursive = is_recursive_rule(rule, head_pred)
+        && (is_closure_rule(rule, head_pred) || variable_predicate);
     if is_recursive {
         super::sql::compile_recursive_rule(rule, head_pred, &head_g_expr, target, mark_inferred)
     } else {

@@ -132,6 +132,13 @@ pub static CACHE_EVICTIONS: PgAtomic<AtomicU64> =
     // SAFETY: unique C-string name; PgAtomic is a pgrx-managed shared-memory slot.
     unsafe { PgAtomic::new(c"pg_ripple_cache_evictions") };
 
+/// Generation of the dictionary's committed deletions (FB-0510): a transaction that
+/// deleted dictionary rows bumps it when it commits, and every backend compares it with
+/// the one its local encode and decode caches were filled under.
+// SAFETY: unique C-string name; PgAtomic is a pgrx-managed shared-memory slot.
+pub static DICT_GENERATION: PgAtomic<AtomicU64> =
+    unsafe { PgAtomic::new(c"pg_ripple_dict_generation") };
+
 /// v0.55.0 G-4: Federation call stats — total calls made to remote SERVICE endpoints.
 pub static FED_CALL_COUNT: PgAtomic<AtomicU64> =
     // SAFETY: unique C-string name; PgAtomic is a pgrx-managed shared-memory slot.
@@ -179,6 +186,7 @@ pub fn init() {
     pg_shmem_init!(CACHE_HITS = AtomicU64::new(0));
     pg_shmem_init!(CACHE_MISSES = AtomicU64::new(0));
     pg_shmem_init!(CACHE_EVICTIONS = AtomicU64::new(0));
+    pg_shmem_init!(DICT_GENERATION = AtomicU64::new(0));
 
     // v0.55.0 G-4: federation call stats counters.
     pg_shmem_init!(FED_CALL_COUNT = AtomicU64::new(0));
@@ -579,6 +587,23 @@ pub fn encode_cache_clear_all() {
     let mut guard_ids = ENCODE_CACHE_IDS.exclusive();
     *guard_hashes = [[0u128; 4]; ENCODE_CACHE_SETS];
     *guard_ids = [[0i64; 4]; ENCODE_CACHE_SETS];
+}
+
+/// The generation of the dictionary's committed deletions, 0 when shmem is not ready.
+pub fn dict_generation() -> u64 {
+    if !SHMEM_READY.load(Ordering::Acquire) {
+        return 0;
+    }
+    DICT_GENERATION.get().load(Ordering::Acquire)
+}
+
+/// A committed transaction deleted dictionary rows: the local caches of every backend
+/// are stale.  No-op when shmem is not initialised.
+pub fn bump_dict_generation() {
+    if !SHMEM_READY.load(Ordering::Acquire) {
+        return;
+    }
+    DICT_GENERATION.get().fetch_add(1, Ordering::AcqRel);
 }
 
 /// Reset dict cache hit/miss/eviction counters to zero (v0.40.0).

@@ -642,6 +642,11 @@ pub(crate) fn erase_subject_impl(iri: &str) -> Vec<EraseRow> {
     )
     .unwrap_or(None)
     .unwrap_or(0);
+    if dict_cnt > 0 {
+        // The caches hold the id of the row just deleted: a later insert of the same IRI
+        // would store triples that point at it (FB-0510).
+        crate::dictionary::note_rows_deleted();
+    }
     results.push(EraseRow {
         relation: "_pg_ripple.dictionary".to_owned(),
         rows_deleted: dict_cnt,

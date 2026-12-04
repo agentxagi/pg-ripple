@@ -185,6 +185,10 @@ mod pg_ripple {
         .unwrap_or(None)
         .unwrap_or(0);
 
+        if deleted > 0 {
+            // The caches hold the ids of the rows just deleted (FB-0510).
+            crate::dictionary::note_rows_deleted();
+        }
         pgrx::log!(
             "pg_ripple.vacuum_dictionary: removed {} orphaned dictionary entries",
             deleted

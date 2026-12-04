@@ -53,7 +53,7 @@ pub use lookup::{
 use lru::LruCache;
 use pgrx::datum::DatumWithOid;
 use pgrx::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::num::NonZeroUsize;
 use xxhash_rust::xxh3::xxh3_128;
 const CACHE_CAPACITY: usize = 16_384;
@@ -103,6 +103,11 @@ thread_local! {
     /// o id fantasma do cache e gravava uma tripla apontando para uma linha que
     /// não existe — dado indecifrável, sem erro nenhum.
     static TX_SHMEM_INSERTS: RefCell<Vec<(u32, u128)>> = const { RefCell::new(Vec::new()) };
+    /// The transaction deleted dictionary rows (`vacuum_dictionary`, `erase_subject`):
+    /// the caches must forget what they hold when it commits (FB-0510).
+    static ROWS_DELETED: Cell<bool> = const { Cell::new(false) };
+    /// Generation of the dictionary's committed deletions the local caches were filled under.
+    static SEEN_GENERATION: Cell<u64> = const { Cell::new(0) };
     /// Decode cache: sequence id → term value.
     static DECODE_CACHE: RefCell<LruCache<i64, String>> = RefCell::new(
         // SAFETY: CACHE_CAPACITY is a compile-time non-zero literal (4096).
@@ -144,6 +149,7 @@ pub fn encode(term: &str, kind: i16) -> i64 {
 }
 
 fn encode_inner(term: &str, kind: i16) -> i64 {
+    sync_generation();
     let hash128 = term_hash(term, kind);
 
     // Tier 1: shared-memory encode cache (v0.6.0).
@@ -251,6 +257,7 @@ fn inline_typed_literal(value: &str, datatype: &str) -> Option<i64> {
 /// value is encoded inline (bit 63 = 1) — no dictionary row is inserted.
 /// All other typed literals are stored in the dictionary as usual.
 pub fn encode_typed_literal(value: &str, datatype: &str) -> i64 {
+    sync_generation();
     // Fast path: try inline encoding for supported numeric / date types.
     if let Some(id) = inline_typed_literal(value, datatype) {
         return id;
@@ -305,6 +312,7 @@ pub fn encode_typed_literal(value: &str, datatype: &str) -> i64 {
 
 /// Encode a language-tagged literal (`"value"@lang`) into the dictionary.
 pub fn encode_lang_literal(value: &str, lang: &str) -> i64 {
+    sync_generation();
     let canonical = lang_literal_term(value, lang);
     let hash128 = term_hash(&canonical, KIND_LANG_LITERAL);
 
@@ -376,6 +384,7 @@ pub fn encode_batch(terms_and_kinds: &[(&str, i16)]) -> Vec<i64> {
     if terms_and_kinds.is_empty() {
         return Vec::new();
     }
+    sync_generation();
 
     // Step 1: hash all inputs and check caches tier-1 (shmem) and tier-2 (LRU).
     let mut hashes: Vec<u128> = Vec::with_capacity(terms_and_kinds.len());
@@ -556,6 +565,7 @@ fn quoted_triple_hash(s_id: i64, p_id: i64, o_id: i64) -> u128 {
 /// hold the component dictionary IDs so they can be reconstructed without
 /// re-parsing the value string.
 pub fn encode_quoted_triple(s_id: i64, p_id: i64, o_id: i64) -> i64 {
+    sync_generation();
     let hash128 = quoted_triple_hash(s_id, p_id, o_id);
 
     // Tier 1: shared-memory encode cache.
@@ -613,6 +623,7 @@ pub fn encode_quoted_triple(s_id: i64, p_id: i64, o_id: i64) -> i64 {
 ///
 /// Returns `None` if the quoted triple has never been stored.
 pub fn lookup_quoted_triple(s_id: i64, p_id: i64, o_id: i64) -> Option<i64> {
+    sync_generation();
     let hash128 = quoted_triple_hash(s_id, p_id, o_id);
     if let Some(id) = ENCODE_CACHE.with(|c| c.borrow_mut().get(&hash128).copied()) {
         return Some(id);
@@ -670,6 +681,7 @@ pub fn decode_quoted_triple_components(id: i64) -> Option<(i64, i64, i64)> {
 /// avoids polluting the dictionary with IRI strings from queries on empty
 /// datasets.
 pub fn lookup(term: &str, kind: i16) -> Option<i64> {
+    sync_generation();
     let hash128 = term_hash(term, kind);
 
     // Fast path: encode cache already has the id.
@@ -846,6 +858,7 @@ fn escape_literal(s: &str) -> String {
 /// Returns `None` if the id is not found in the dictionary.
 /// Inline-encoded values (bit 63 = 1) are decoded without a DB round-trip.
 pub fn decode(id: i64) -> Option<String> {
+    sync_generation();
     // Inline values are always decodable without a DB round-trip.
     if inline::is_inline(id) {
         return Some(inline::format_inline(id));
@@ -908,6 +921,8 @@ pub fn decode(id: i64) -> Option<String> {
 /// in shmem, causing subsequent transactions to skip the SPI INSERT (shmem
 /// hit) and store VP triples with non-existent dictionary IDs.
 pub(crate) fn clear_caches() {
+    // A rolled-back deletion leaves the rows where they were.
+    ROWS_DELETED.with(|f| f.set(false));
     // Evict shmem entries that were inserted in this (now-aborting) transaction.
     TX_SHMEM_INSERTS.with(|v| {
         for &(_subid, hash128) in v.borrow().iter() {
@@ -979,9 +994,46 @@ pub(crate) fn invalidate_decode_cache() {
     ENCODE_CACHE.with(|c| c.borrow_mut().clear());
 }
 
+/// Drop the local caches when another transaction has deleted dictionary rows since they
+/// were filled: a term cached before its row was deleted would otherwise be handed back as
+/// the id of a row that is gone, and the triple stored with it could not be decoded
+/// (FB-0510).  One atomic read; without `shared_preload_libraries` the generation is
+/// always 0 and only the backend that deleted drops its caches.
+fn sync_generation() {
+    let generation = crate::shmem::dict_generation();
+    SEEN_GENERATION.with(|seen| {
+        if seen.get() != generation {
+            ENCODE_CACHE.with(|c| c.borrow_mut().clear());
+            DECODE_CACHE.with(|c| c.borrow_mut().clear());
+            seen.set(generation);
+        }
+    });
+}
+
+/// This backend and the shared-memory cache forget every cached term.
+fn forget_cached_terms() {
+    crate::shmem::encode_cache_clear_all();
+    ENCODE_CACHE.with(|c| c.borrow_mut().clear());
+    DECODE_CACHE.with(|c| c.borrow_mut().clear());
+}
+
+/// The transaction has just deleted dictionary rows.  The caches drop their terms now, for
+/// the rest of this transaction, and again when it commits, which is when the other
+/// backends see the rows gone: until then they may still cache the deleted terms
+/// (FB-0510).
+pub(crate) fn note_rows_deleted() {
+    ROWS_DELETED.with(|f| f.set(true));
+    forget_cached_terms();
+}
+
 /// Clear the per-transaction shmem-insert tracking list after a successful
 /// commit.  The shmem entries themselves are correct (their dictionary rows
 /// were committed), so we only need to drop the tracking list — no eviction.
 pub(crate) fn commit_cleanup() {
     TX_SHMEM_INSERTS.with(|v| v.borrow_mut().clear());
+    if ROWS_DELETED.with(|f| f.replace(false)) {
+        forget_cached_terms();
+        crate::shmem::bump_dict_generation();
+        SEEN_GENERATION.with(|seen| seen.set(crate::shmem::dict_generation()));
+    }
 }

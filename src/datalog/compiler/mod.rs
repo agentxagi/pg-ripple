@@ -501,6 +501,46 @@ pub(super) fn is_recursive_rule(rule: &Rule, head_pred: i64) -> bool {
     false
 }
 
+/// Whether two graph terms of one rule stand for the same graph: the same variable,
+/// both the default graph, or the same constant.
+fn same_graph(a: &Term, b: &Term) -> bool {
+    match (a, b) {
+        (Term::Var(x), Term::Var(y)) => x == y,
+        (Term::Const(x), Term::Const(y)) => x == y,
+        (Term::DefaultGraph, Term::DefaultGraph) => true,
+        _ => false,
+    }
+}
+
+/// The recursive rules `sql::compile_recursive_rule` computes: a transitive closure,
+/// `p(x,z) :- a(x,y), b(y,z)` with `p` as `a`, as `b` or as both, one graph, every
+/// subject and object a distinct variable and no other literal in the body.  That
+/// compiler reads only the predicates of the atoms: the constants of an atom, the
+/// positions of its variables, a comparison or a negation do not reach the SQL.  Any
+/// other rule that mentions its head predicate in the body (a symmetric rule, a rule
+/// with a constant, `?x a <C> :- ?x a <D>`) is compiled as an ordinary rule over the
+/// stored rows (FB-0510).
+pub(super) fn is_closure_rule(rule: &Rule, head_pred: i64) -> bool {
+    let Some(head) = &rule.head else {
+        return false;
+    };
+    let (Term::Var(x), Term::Var(z)) = (&head.s, &head.o) else {
+        return false;
+    };
+    let [BodyLiteral::Positive(a), BodyLiteral::Positive(b)] = rule.body.as_slice() else {
+        return false;
+    };
+    let (Term::Var(ax), Term::Var(ay), Term::Const(pa)) = (&a.s, &a.o, &a.p) else {
+        return false;
+    };
+    let (Term::Var(by), Term::Var(bz), Term::Const(pb)) = (&b.s, &b.o, &b.p) else {
+        return false;
+    };
+    let chained = ax == x && bz == z && ay == by && x != z && x != ay && ay != z;
+    let one_graph = same_graph(&head.g, &a.g) && same_graph(&a.g, &b.g);
+    chained && one_graph && (*pa == head_pred || *pb == head_pred)
+}
+
 // ─── Compile recursive rule ────────────────────────────────────────────────
 // (See sql.rs for compile_recursive_rule implementation)
 

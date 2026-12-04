@@ -50,6 +50,34 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 
 ### Fixed
 
+- **A rule whose body mentions its head predicate is compiled as a closure only when it
+  is one (FB-0510).**  The plain pass sent every such rule to the closure compiler, which
+  reads the predicate of each body atom and nothing else.  `?c rdf:type skos:Collection :-
+  ?c rdf:type skos:OrderedCollection` (a built-in SKOS rule) derived the head for every
+  subject that had any `rdf:type` row, `GRAPH ?g { <K> <r> ?y } :- GRAPH ?g { <J> <r> ?y }`
+  derived `K` for every object of `r`, and a symmetric rule (`?y r ?x :- ?x r ?y`) derived
+  the transitive closure of `r`.  Only the closure shapes keep that compiler: `p(x,z) :-
+  a(x,y), b(y,z)` with `p` as `a`, as `b` or as both, one graph, distinct variables and no
+  other literal.  Any other rule is compiled as an ordinary rule over the stored rows, one
+  step per pass, with its constants, positions and guards; a rule with a variable predicate
+  still reports as unsupported.  The incremental pass (FB-0517) already ran such rules
+  through the generic variants and read the constants right; the new test covers it.  The
+  production rule set (two closures and a join) is unchanged.  The difference showed in the
+  preload runs as a 3-id shift in the dictionary from `export_roundtrip` on, because the
+  SKOS test stored 8 fewer `rdf:type` rows with the #61 closure than with the earlier one.
+- **Deleting dictionary rows no longer leaves their ids in the encode caches (FB-0510).**
+  `vacuum_dictionary()` and `erase_subject()` deleted dictionary rows and kept the
+  term-to-id mappings in the shared-memory cache and in each backend's own cache.  The next
+  insert of the same IRI got the id of the deleted row, stored a triple that pointed at it
+  and decoded as an empty term (`batch_decode: dictionary entry missing ... possible
+  dictionary corruption`), with no error at the insert.  With `pg_ripple` preloaded this
+  made 8 pg_regress tests print that warning.  The transaction that deletes now drops its
+  own caches and the shared one at once and again at commit, and bumps a shared generation
+  counter that every backend compares before it uses its local caches (the counter exists
+  with preload; without it only the deleting backend drops its caches).  The shared cache
+  was already scoped by database (v0.6.0); `tests/test_dictionary_cache.sh` checks that
+  with two databases and the deletion with two sessions.
+
 - **A recursive rule whose body atoms are all its head predicate closes the asserted
   rows, not the whole stored closure joined with itself (FB-0507).**
   `compile_recursive_rule` read the head's own table as the base of the closure
