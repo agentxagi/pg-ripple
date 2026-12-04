@@ -6,7 +6,7 @@ use crate::datalog::{AggFunc, AggregateLiteral, Atom, BodyLiteral, Rule, StringB
 use super::{
     VarMap, arith_op_sql, build_join_cond, build_not_exists_conds, compare_op_sql, const_sql,
     head_g_select_expr, is_recursive_rule, render_comparison_term, skip_visible, vp_read_expr,
-    vp_table,
+    vp_read_rows_expr, vp_table,
 };
 
 pub(super) fn compile_recursive_rule(
@@ -93,6 +93,12 @@ pub(super) fn compile_recursive_rule(
         )
     };
 
+    let join_g = if matches!(&head.g, Term::Var(_)) {
+        "AND r.g = base.g"
+    } else {
+        ""
+    };
+
     // Recursive step.
     let rec_sql = if let Some(_rec) = rec_atom {
         let base_pred = base_atoms
@@ -106,12 +112,6 @@ pub(super) fn compile_recursive_rule(
             })
             .unwrap_or(head_pred);
 
-        let has_graph_var = matches!(&head.g, Term::Var(_));
-        let join_g = if has_graph_var {
-            "AND r.g = base.g"
-        } else {
-            ""
-        };
         format!(
             "SELECT base.s, r.o, base.g\n\
              FROM {} base\n\
@@ -198,18 +198,97 @@ pub(super) fn compile_recursive_rule(
             "SELECT {select_s}, {select_o}, {cte_name}.g{head_source}\n\
              FROM {cte_name}"
         );
+        // A rule whose body atoms are all the head predicate (`p(x,z) :- p(x,y), p(y,z)`)
+        // reads the head's own table as the base of the closure.  That table holds
+        // what earlier passes derived, so every pass joined the whole closure with
+        // itself (FB-0507).
+        let with_clause = if base_atoms.is_empty() {
+            self_closure_ctes(head_pred, &cte_name, join_g, mark_inferred)
+        } else {
+            format!(
+                "WITH RECURSIVE {cte_name}(s, o, g) AS (\n\
+                     {base_sql}\n\
+                   UNION\n\
+                     {rec_sql}\n\
+                 )"
+            )
+        };
         Ok(format!(
-            "WITH RECURSIVE {cte_name}(s, o, g) AS (\n\
-                 {base_sql}\n\
-               UNION\n\
-                 {rec_sql}\n\
-             )\n\
+            "{with_clause}\n\
              INSERT INTO {target} ({head_cols})\n\
              {}\n\
              ON CONFLICT DO NOTHING",
             skip_visible(select_sql, head_pred, mark_inferred)
         ))
     }
+}
+
+/// The `WITH RECURSIVE` clause that defines `derived_{head_pred}` for a rule whose
+/// body atoms are all the head predicate, without joining the closure with itself.
+///
+/// The closure of all the rows of the predicate equals the closure of its
+/// asserted rows (`source = 0`) plus the *stray* rows: derived rows that the
+/// closure of the asserted ones does not produce (rows another rule or another
+/// rule set derived, or a stale row whose support is gone).  A derived row inside the
+/// closure of the asserted ones adds nothing to it, because the closure is closed
+/// under the rule.  So:
+///
+/// 1. `dl_tc` closes the asserted rows (cost follows the closure, not its square);
+/// 2. `dl_stray` is every stored derived row `dl_tc` lacks, and is empty when the
+///    predicate is only this rule's closure of what was asserted;
+/// 3. `dl_tc2` closes asserted and stray rows together, and does no work while
+///    `dl_stray` is empty (its seed is guarded), which gives back exactly the
+///    closure of all the rows for any other rule set.
+///
+/// `derived_{head_pred}` is the closure.  On the plain path (`mark_inferred`) it
+/// leaves out the rows the head's view already returns, as [`skip_visible`] does
+/// afterwards, but with one hash anti-join instead of an index probe per row.
+fn self_closure_ctes(head_pred: i64, cte_name: &str, join_g: &str, mark_inferred: bool) -> String {
+    let rows = vp_read_rows_expr(head_pred);
+    let derived = if mark_inferred {
+        let new_rows = |cte: &str| {
+            format!(
+                "SELECT t.s, t.o, t.g FROM {cte} t \
+                 WHERE NOT EXISTS (SELECT 1 FROM dl_all a \
+                     WHERE a.in_view AND a.s = t.s AND a.o = t.o AND a.g = t.g)"
+            )
+        };
+        // UNION, not UNION ALL: the two closures overlap whenever there are
+        // stray rows, and the target of the plain path has no unique index to
+        // absorb that.
+        format!("{}\n UNION\n {}", new_rows("dl_tc"), new_rows("dl_tc2"))
+    } else {
+        "SELECT s, o, g FROM dl_tc\n UNION ALL\n SELECT s, o, g FROM dl_tc2".to_owned()
+    };
+    format!(
+        "WITH RECURSIVE dl_all(s, o, g, source, in_view) AS MATERIALIZED (\n\
+             {rows}\n\
+         ),\n\
+         dl_seed(s, o, g) AS MATERIALIZED (SELECT s, o, g FROM dl_all WHERE source = 0),\n\
+         dl_tc(s, o, g) AS (\n\
+             SELECT s, o, g FROM dl_seed\n\
+           UNION\n\
+             SELECT base.s, r.o, base.g\n\
+             FROM dl_seed base\n\
+             JOIN dl_tc r ON r.s = base.o {join_g}\n\
+         ),\n\
+         dl_stray(s, o, g) AS MATERIALIZED (\n\
+             SELECT a.s, a.o, a.g FROM dl_all a\n\
+             WHERE a.source <> 0\n\
+               AND NOT EXISTS (SELECT 1 FROM dl_tc t WHERE t.s = a.s AND t.o = a.o AND t.g = a.g)\n\
+         ),\n\
+         dl_tc2(s, o, g) AS (\n\
+             SELECT s, o, g FROM (SELECT s, o, g FROM dl_seed UNION ALL SELECT s, o, g FROM dl_stray) b0\n\
+             WHERE EXISTS (SELECT 1 FROM dl_stray)\n\
+           UNION\n\
+             SELECT base.s, r.o, base.g\n\
+             FROM (SELECT s, o, g FROM dl_seed UNION ALL SELECT s, o, g FROM dl_stray) base\n\
+             JOIN dl_tc2 r ON r.s = base.o {join_g}\n\
+         ),\n\
+         {cte_name}(s, o, g) AS (\n\
+             {derived}\n\
+         )"
+    )
 }
 
 // ─── On-demand CTE compiler ──────────────────────────────────────────────────
