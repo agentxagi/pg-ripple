@@ -2380,7 +2380,9 @@ SELECT pg_ripple.reindex();
 
 ### `vacuum_dictionary`
 
-Vacuum the dictionary table, removing entries not referenced by any VP table.
+Vacuum the dictionary table, removing entries not referenced by any VP table.  The
+encode caches (shared memory and each backend's own) drop the removed terms when the
+transaction commits, so a later insert of the same IRI creates its row again.
 
 ```sql
 pg_ripple.vacuum_dictionary() RETURNS BIGINT

@@ -77,3 +77,10 @@ Dois outros pontos do mesmo caminho, não tocados:
 - `infer_with_stats` (semi-naive) semeia com o fecho inteiro e a primeira iteração junta essa semente com a tabela: o laço de deltas lê as tabelas temporárias sem estatística e, com o fecho de 957 mil linhas, uma passada sem nada novo passa de minutos (não é o caminho do motor, que usa `infer`).
 - `tests/datalog_convergence_suite.rs` passa e não executa nada: a subteste 1 chama `load_rules(nome, regras)` com os argumentos trocados e a 2 chama `materialize_owl_rl()`, que não existe; as duas pulam por `SKIP`.
 
+
+## 18. Regra recursiva fora do formato de fecho (resto do FB-0510)
+
+O FB-0510 limitou o compilador de fecho da via simples (`infer`) às regras `p(x,z) :- a(x,y), b(y,z)` com `p` em `a`, em `b` ou nos dois, um grafo, variáveis distintas e nenhum outro literal; o resto das regras que citam o próprio predicado da cabeça no corpo passou a ser compilado como regra comum, com as constantes, as posições e os guardas, e roda um passo por passada. Fica:
+
+- Uma regra recursiva que não é fecho e precisa encadear (por exemplo `p(x,z) :- p(x,y), q(y,z), x != z`) só converge com passadas repetidas na via simples, como as regras mutuamente recursivas; a passada incremental (FB-0517), que roda até o ponto fixo, e `infer_with_stats` convergem numa chamada.
+- `compile_on_demand_cte` e `compile_recursive_cte_fragment` (`inference_mode = on_demand`) continuam tratando toda regra recursiva como fecho e usando só a primeira regra recursiva do predicado: a mesma aproximação que o FB-0510 tirou da via simples. Não tocados.

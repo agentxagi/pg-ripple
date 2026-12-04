@@ -17,8 +17,8 @@
 
 SET search_path TO pg_ripple, public;
 
--- Lower promotion threshold so 100 triples/predicate triggers HTAP split.
-SET pg_ripple.vp_promotion_threshold = 50;
+-- Lower promotion threshold to its valid minimum so 100 triples/predicate triggers HTAP split.
+SET pg_ripple.vp_promotion_threshold = 100;
 
 -- ── 1. Generate 500-triple N-Triples payload and bulk load ───────────────────
 -- Build the payload by inserting 100 triples per predicate × 5 predicates.

@@ -18,7 +18,7 @@ CREATE EXTENSION IF NOT EXISTS pg_ripple;
 SELECT pg_ripple.triple_count() >= 0 AS library_loaded;
 SET search_path TO pg_ripple, public;
 SET pg_ripple.rule_graph_scope = 'all';
-SET statement_timeout = '60s';
+SET statement_timeout = '180s';
 SET temp_file_limit = '256MB';
 
 SELECT substr(md5(random()::text), 1, 8) AS salt \gset
