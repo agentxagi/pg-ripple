@@ -103,6 +103,7 @@
 | `datalog_sequence_batch` | integer | 1000 | Suset | Batch size for sequential Datalog stratum evaluation |
 | `datalog_antijoin_threshold` | integer | 100 | Userset | Estimated right-side rows below which an anti-join uses a hash strategy |
 | `datalog_cost_reorder` | bool | on | Userset | Enable cost-based join reordering for Datalog rule bodies |
+| `infer_incremental` | bool | on | Userset | `pg_ripple.infer` derives only what the rows added since the previous pass bring, when the rows that pass saw are unchanged; off runs the full pass every time |
 | `datalog_cost_bound_s_divisor` | real | 10.0 | Userset | Divisor applied to subject-bound cardinality estimates |
 | `datalog_cost_bound_so_divisor` | real | 100.0 | Userset | Divisor applied to subject+object-bound cardinality estimates |
 | `datalog_citus_dispatch` | bool | off | Suset | Dispatch Datalog SQL to all Citus worker shards |
