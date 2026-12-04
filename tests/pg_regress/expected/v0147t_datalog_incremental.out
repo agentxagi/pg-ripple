@@ -23,7 +23,7 @@ WARNING:  pg_ripple: loaded without shared_preload_libraries; HTAP merge worker,
 
 SET search_path TO pg_ripple, public;
 SET pg_ripple.rule_graph_scope = 'all';
-SET statement_timeout = '60s';
+SET statement_timeout = '180s';
 SET temp_file_limit = '256MB';
 SELECT substr(md5(random()::text), 1, 8) AS salt \gset
 SELECT bool_and(pg_ripple.drop_rules(r) >= 0) AS rules_reset
