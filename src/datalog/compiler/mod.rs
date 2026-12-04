@@ -106,6 +106,26 @@ pub(super) fn vp_read_expr(pred_id: i64) -> String {
     }
 }
 
+/// Every stored row of `pred_id` with its provenance: `(s, o, g, source, in_view)`.
+///
+/// `source` is 0 for asserted rows and 1 for derived ones; `in_view` tells the rows
+/// the predicate's view returns (main minus tombstones, plus delta) from the
+/// `vp_rare` rows read next to them, so a caller can skip exactly what
+/// [`skip_visible`] skips.
+pub(super) fn vp_read_rows_expr(pred_id: i64) -> String {
+    if has_dedicated_vp(pred_id) {
+        format!(
+            "SELECT s, o, g, source, true AS in_view FROM _pg_ripple.vp_{pred_id} \
+             UNION ALL \
+             SELECT s, o, g, source, false FROM _pg_ripple.vp_rare WHERE p = {pred_id}"
+        )
+    } else {
+        format!(
+            "SELECT s, o, g, source, false AS in_view FROM _pg_ripple.vp_rare WHERE p = {pred_id}"
+        )
+    }
+}
+
 /// Wrap the SELECT of a plain-path insert (`mark_inferred`, target: the head's
 /// HTAP delta) so it skips the rows the head's view already returns.  The delta's
 /// `ON CONFLICT` only sees the delta, so every pass after a merge copied the

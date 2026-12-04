@@ -10,6 +10,40 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 
 ### Fixed
 
+- **A recursive rule whose body atoms are all its head predicate closes the asserted
+  rows, not the whole stored closure joined with itself (FB-0507).**
+  `compile_recursive_rule` read the head's own table as the base of the closure
+  (`p(x,z) :- p(x,y), p(y,z)`). That table holds what earlier passes derived, so every
+  `infer()` joined the whole closure with itself: on the production `depends_on` graph
+  (7,903 asserted edges, 947,174 derived rows) the plan joined the 957k-row view with
+  the 957k-row closure, 98,946,115 joined rows to keep 956,703 pairs, and a pass with
+  nothing new cost what the first one did (27 s in production, past the engine's 30 s
+  limit on 03/12/2026). The closure of all the rows equals the closure of the asserted
+  rows (`source = 0`) plus the *stray* rows (derived rows that closure does not produce:
+  another rule of the set, another rule set, a stale row), because a derived row inside
+  the closure of the asserted ones adds nothing to it. The rule now closes the asserted
+  rows (`dl_tc`), takes the stray rows (`dl_stray`, empty when the predicate is only this
+  rule's closure) and closes asserted and stray rows together only when there are any
+  (`dl_tc2`, its seed guarded by `EXISTS (SELECT 1 FROM dl_stray)`), so the result is
+  the same set for any rule set. On the plain path the rows the head's view already
+  returns are left out with one hash anti-join, where `skip_visible` made one index
+  probe per row. The bounded-depth form (`datalog_max_depth > 0`) and the on-demand CTE
+  keep the old SQL. Measured on the anonymized explicit edges of production (7,903
+  `depends_on`, 6,510 `caused_by`, 1,972 `runs_on`) in a private PG 18.6, release
+  builds, pass time with nothing new (median of three): 1,975 edges 71 ms to 58 ms, 3,951
+  edges 371 ms to 205 ms, 5,927 edges 10.8 s to 1.6 s, 7,903 edges 41.8 s to 4.1 s; the
+  first pass from nothing (53 s) and the pairs are the same (956,703 `depends_on`, 6,944
+  `caused_by`, 121,829 `indirectly_runs_on`, same md5 of the sorted `(s, o, g)` at every
+  scale and after an incremental load of the last 25% of the edges: 52 s to 32 s for the
+  pass that derives them, 41 s to 4.2 s for the next). A
+  pass is still proportional to the closure (read, re-derive from the asserted rows,
+  compare): see `docs/valorbrain/PENDENCIAS.md` item 17. Test:
+  `v0147s_datalog_closure_base_asserted.sql` (a cyclic graph, a rule of the same set
+  that derives the head from another predicate, rows another rule set derived plus an
+  asserted bridge, an edge asserted after the closure, the semi-naive path; each against
+  a closure computed in plain SQL), and a differential check of the rewrite against the
+  old SQL on 800 random graphs with random derived rows.
+
 - **Promoting a predicate with `pg_ripple.citus_sharding_enabled = on` and no Citus
   no longer aborts the load.** `distribute_vp_delta()` called
   `create_distributed_table()` without checking that the Citus extension is
