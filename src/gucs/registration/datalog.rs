@@ -227,6 +227,17 @@ pub fn register() {
         GucFlags::default(),
     );
 
+    pgrx::GucRegistry::define_bool_guc(
+        c"pg_ripple.infer_incremental",
+        c"When on (default), pg_ripple.infer derives only what the rows added since the \
+      previous pass bring, when the rows that pass saw are unchanged; a deleted, late \
+      committed or rewritten row, or a changed rule set, runs the full pass (FB-0517)",
+        c"",
+        &INFER_INCREMENTAL,
+        GucContext::Userset,
+        GucFlags::default(),
+    );
+
     pgrx::GucRegistry::define_int_guc(
         c"pg_ripple.datalog_antijoin_threshold",
         c"Minimum VP-table rows for NOT body atoms to compile to LEFT JOIN IS NULL \

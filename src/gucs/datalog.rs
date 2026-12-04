@@ -25,6 +25,11 @@ pub static MAGIC_SETS: pgrx::GucSetting<bool> = pgrx::GucSetting::<bool>::new(tr
 /// estimated VP-table cardinality before SQL compilation (v0.29.0).
 pub static DATALOG_COST_REORDER: pgrx::GucSetting<bool> = pgrx::GucSetting::<bool>::new(true);
 
+/// GUC: when `true` (default), `pg_ripple.infer` derives only what the rows added since
+/// the previous pass bring, when the rows the previous pass saw are unchanged (FB-0517).
+/// `false` runs the full pass every time.
+pub static INFER_INCREMENTAL: pgrx::GucSetting<bool> = pgrx::GucSetting::<bool>::new(true);
+
 /// GUC: minimum VP-table row count for negated body atoms to use anti-join (v0.29.0).
 pub static DATALOG_ANTIJOIN_THRESHOLD: pgrx::GucSetting<i32> = pgrx::GucSetting::<i32>::new(1000);
 

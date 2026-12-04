@@ -505,6 +505,26 @@ pub fn compile_rule_delta_variants_to(
     delta_table_name: &dyn Fn(i64) -> String,
     target_fn: Option<&dyn Fn(i64) -> String>,
 ) -> Result<Vec<String>, String> {
+    compile_rule_delta_variants_with(
+        rule,
+        derived_pred_ids,
+        delta_table_name,
+        target_fn,
+        &vp_read_expr,
+    )
+}
+
+/// [`compile_rule_delta_variants_to`] with the table expression of the atoms that
+/// are not the delta atom given by `full_table_name` (the semi-naive path reads the
+/// predicate's view; the incremental pass reads the physical tables, so a small delta
+/// can probe their indexes).
+pub fn compile_rule_delta_variants_with(
+    rule: &Rule,
+    derived_pred_ids: &std::collections::HashSet<i64>,
+    delta_table_name: &dyn Fn(i64) -> String,
+    target_fn: Option<&dyn Fn(i64) -> String>,
+    full_table_name: &dyn Fn(i64) -> String,
+) -> Result<Vec<String>, String> {
     let head = match &rule.head {
         Some(h) => h,
         None => return Ok(vec![]), // constraint rules have no head
@@ -562,6 +582,7 @@ pub fn compile_rule_delta_variants_to(
             &target,
             delta_pos,
             delta_table_name,
+            full_table_name,
         )?;
         variants.push(sql);
     }
@@ -578,6 +599,7 @@ fn compile_rule_with_one_delta_atom(
     target: &str,
     delta_atom_pos: usize,
     delta_table_name: &dyn Fn(i64) -> String,
+    full_table_name: &dyn Fn(i64) -> String,
 ) -> Result<String, String> {
     let head = rule
         .head
@@ -607,7 +629,7 @@ fn compile_rule_with_one_delta_atom(
                 let tbl = if pos_atom_idx == delta_atom_pos {
                     delta_table_name(pred_id)
                 } else {
-                    vp_read_expr(pred_id)
+                    full_table_name(pred_id)
                 };
                 pos_atom_idx += 1;
 

@@ -8,6 +8,46 @@ Versions correspond to the milestones in [ROADMAP.md](ROADMAP.md).
 ---
 ## [Unreleased]
 
+### Added
+
+- **`pg_ripple.infer` derives only what the rows added since the previous pass bring
+  (FB-0517).**  A plain pass derived everything again from the stored rows: on the
+  production `depends_on` graph (7,903 asserted edges, 956,703 derived rows) 3.0 to
+  3.6 s with nothing new, after the FB-0507 fix.  A pass now leaves a *mark* per rule
+  set and predicate (`_pg_ripple.infer_state`, created on first use): the largest
+  statement id `i` it saw and a fingerprint (count and sums) of the rows up to it.  The
+  next pass scans each predicate once; if the rows up to the mark are exactly as marked
+  it derives only what the rows above the mark bring, and a pass with nothing new
+  returns after that scan.  The mark is checked, not trusted: `i` comes from a sequence
+  that does not follow commit order, so a row that took its `i` before the previous pass
+  and committed after it sits below the mark and changes the fingerprint (as does a
+  deleted row, a tombstone, a merge that rewrote the rows, or a row rewritten in place).
+  Then, as for a changed rule, `datalog_max_depth` or graph scope, `record_derivations`,
+  or a rule outside plain positive Datalog, the full pass runs and gives the same rows.
+  Rounds are semi-naive; a rule `p(x,z) :- p(x,y), p(y,z)` that no other rule shares its
+  head with is evaluated from the new rows of `p` over the stored (closed) closure, not
+  by variants that join every derived row with the whole closure again (10 new edges
+  enumerated over a million candidates that way for the 3,523 this takes).  Everything
+  derived waits in temporary tables until the pass is done, so a pass that passes its
+  budget (a first delta over 50,000 rows, 250,000 candidate rows, 200,000 derived rows, 2 s per round)
+  leaves nothing to undo and the full pass runs.  Measured on the production graph at
+  7,792 edges plus new ones, same machine, release build:
+
+  | new edges | full pass | incremental |
+  |---|---|---|
+  | none | 3.0 to 3.6 s | 0.12 s |
+  | 1 | 3.4 s | 0.20 s |
+  | 11 (3,330 new rows) | 3.6 s | 0.51 s |
+  | the next 30 real edges, one pass each | 3.3 to 3.9 s each | 0.19 to 0.34 s each |
+  | 111 at once (105k new rows, hub edges) | 8.6 s | gives up after 1.7 s: 11.4 s |
+
+  The three derived relations are identical to the full pass's (md5 of every row) after
+  each of those, after a differential fuzz (inserts, deletes, merges, 8 to 40 nodes, two
+  graphs, with and without a second rule deriving the closure predicate) and with a row
+  that took its `i` before a pass and committed after it from another session.
+  `SET client_min_messages = debug1` shows why a pass ran in full.  GUC
+  `pg_ripple.infer_incremental` (default `on`); `off` runs the full pass every time.
+
 ### Fixed
 
 - **A recursive rule whose body atoms are all its head predicate closes the asserted

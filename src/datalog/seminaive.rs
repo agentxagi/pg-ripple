@@ -89,11 +89,16 @@ pub(crate) fn materialise_derived_rows(pred_id: i64, delta_table: &str) -> i64 {
 /// SPI reports the rows processed for a single statement, so rule statements
 /// run one at a time.
 pub(crate) fn run_rule_insert(sql: &str) -> Result<(), pgrx::spi::SpiError> {
+    run_rule_insert_counted(sql).map(|_| ())
+}
+
+/// [`run_rule_insert`] that also returns how many rows the statement wrote.
+pub(crate) fn run_rule_insert_counted(sql: &str) -> Result<usize, pgrx::spi::SpiError> {
     let rows = Spi::connect_mut(|client| client.update(sql, None, &[]).map(|t| t.len()))?;
     if rows > 0 {
         crate::shmem::record_delta_inserts(rows as i64);
     }
-    Ok(())
+    Ok(rows)
 }
 
 /// Remove eliminated rules, dropping exactly one rule instance per returned
@@ -524,6 +529,8 @@ pub fn run_inference_seminaive_full(rule_set_name: &str) -> (i64, i32, Vec<Strin
 /// Execute on-demand materialization using the simple (non-semi-naive) path.
 pub fn run_inference(rule_set_name: &str) -> i64 {
     super::ensure_catalog();
+    // One pass per rule set at a time: the incremental marks are read and moved by it.
+    super::incremental::lock_rule_set(rule_set_name);
 
     let rules_sql = "SELECT rule_text, stratum, is_recursive, name \
                      FROM _pg_ripple.rules \
@@ -565,18 +572,29 @@ pub fn run_inference(rule_set_name: &str) -> i64 {
         }
     }
 
+    // FB-0517: when the rows the previous pass saw are as it left them, derive only what
+    // the rows added since bring.  `None`: run the full pass below.
+    if let Some(done) = super::incremental::try_incremental(rule_set_name, &all_rules) {
+        return done;
+    }
+    let full_pass = super::incremental::begin_full(rule_set_name, &all_rules);
+    let mut inserted_rows = 0usize;
+
     let mut total_derived = 0i64;
     // P13-05 (v0.85.0): batch rule SQL statements in groups of 100 before sending to SPI,
     // reducing peak memory and SPI round-trip overhead for large rule sets.
     let mut sql_batch: Vec<String> = Vec::with_capacity(100);
 
-    let flush_batch = |batch: &mut Vec<String>, derived: &mut i64| {
+    let flush_batch = |batch: &mut Vec<String>, derived: &mut i64, inserted: &mut usize| {
         if batch.is_empty() {
             return;
         }
         for sql in batch.iter() {
-            match run_rule_insert(sql) {
-                Ok(()) => *derived += 1,
+            match run_rule_insert_counted(sql) {
+                Ok(n) => {
+                    *derived += 1;
+                    *inserted += n;
+                }
                 Err(e) => pgrx::warning!("inference SQL error: {e}: SQL={sql}"),
             }
         }
@@ -585,7 +603,7 @@ pub fn run_inference(rule_set_name: &str) -> i64 {
 
     for rule in &all_rules {
         if has_variable_pred(rule) {
-            flush_batch(&mut sql_batch, &mut total_derived);
+            flush_batch(&mut sql_batch, &mut total_derived, &mut inserted_rows);
             total_derived += run_var_pred_rule(rule);
         } else {
             match compile_rule_set(std::slice::from_ref(rule)) {
@@ -593,7 +611,7 @@ pub fn run_inference(rule_set_name: &str) -> i64 {
                     for sql in sqls {
                         sql_batch.push(sql);
                         if sql_batch.len() >= 100 {
-                            flush_batch(&mut sql_batch, &mut total_derived);
+                            flush_batch(&mut sql_batch, &mut total_derived, &mut inserted_rows);
                         }
                     }
                 }
@@ -601,7 +619,10 @@ pub fn run_inference(rule_set_name: &str) -> i64 {
             }
         }
     }
-    flush_batch(&mut sql_batch, &mut total_derived);
+    flush_batch(&mut sql_batch, &mut total_derived, &mut inserted_rows);
+    if let Some(full) = full_pass {
+        full.finish(inserted_rows);
+    }
 
     // v0.130.0 PROOF-TREE-02 (VAL-207 option A): record derivation provenance
     // from the plain path too — the production write path (`infer`) gains the

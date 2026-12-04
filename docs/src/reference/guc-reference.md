@@ -739,6 +739,19 @@ When `on`, sorts Datalog rule body atoms by ascending estimated VP-table cardina
 
 ---
 
+### `pg_ripple.infer_incremental`
+
+| | |
+|---|---|
+| Type | Boolean |
+| Default | `on` |
+| Context | `userset` |
+| Since | Unreleased (FB-0517) |
+
+When `on`, `pg_ripple.infer(rule_set)` remembers, per predicate its rules mention, how the stored rows looked when a pass ended at a fixpoint (the largest statement id and a fingerprint of the rows up to it). If the next pass finds the rows up to that mark exactly as marked, it derives only what the rows added since bring: a pass with nothing new reads each predicate once and returns, and a pass with a few new rows joins them with the stored ones. A deleted row, a row that committed late (it took its statement id before the previous pass), a merge that rewrote the rows, a changed rule or setting, or a delta too large for the budget runs the full pass instead, so the result is always the one the full pass gives. Set to `off` to run the full pass every time. `SET client_min_messages = debug1` shows why a pass ran in full.
+
+---
+
 ### `pg_ripple.datalog_antijoin_threshold`
 
 | | |
