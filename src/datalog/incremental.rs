@@ -124,7 +124,7 @@ fn to_i128(text: &str) -> i128 {
 /// (plus a field the caller adds).  Three plain sums instead of one sum of a combination
 /// of the three: a 64-bit sum is accumulated in 128 bits and costs a fifth of a
 /// `numeric` sum over the same 850k rows.
-const FP_AGGREGATES: &str = "count(*), coalesce(sum(i), 0), coalesce(sum(s), 0), \
+pub(super) const FP_AGGREGATES: &str = "count(*), coalesce(sum(i), 0), coalesce(sum(s), 0), \
                              coalesce(sum(o), 0), coalesce(sum(g), 0), coalesce(max(i), 0)";
 
 /// `(fingerprint, max(i), the field after the sixth if any)` of the text a query over
@@ -280,7 +280,10 @@ fn mentioned_predicates(rules: &[Rule]) -> Option<BTreeSet<i64>> {
     (!preds.is_empty()).then_some(preds)
 }
 
-/// Rules, depth bound and graph scope, hashed: the mark is only good for the same ones.
+/// Rules, depth bound, graph scope and derivation-recording flag, hashed: the mark is
+/// only good for the same ones.  Toggling `record_derivations` from off to on changes the
+/// hash so one full pass populates `_pg_ripple.derivations` before subsequent passes run
+/// incrementally.
 fn rules_hash(rule_set: &str) -> String {
     let scope = crate::RULE_GRAPH_SCOPE
         .get()
@@ -288,7 +291,8 @@ fn rules_hash(rule_set: &str) -> String {
         .and_then(|c| c.to_str().ok())
         .unwrap_or("all")
         .to_owned();
-    let settings = format!("{}:{}", crate::DATALOG_MAX_DEPTH.get(), scope);
+    let rd = i32::from(crate::RECORD_DERIVATIONS.get());
+    let settings = format!("{}:{}:rd={}", crate::DATALOG_MAX_DEPTH.get(), scope, rd);
     Spi::get_one_with_args::<String>(
         "SELECT md5(coalesce(string_agg(id::text || ':' || rule_text, E'\\n' ORDER BY id), '') \
                     || '|' || $2) \
@@ -434,7 +438,7 @@ pub(crate) fn begin_full(rule_set: &str, rules: &[Rule]) -> Option<FullPass> {
         return None;
     }
     let preds = match mentioned_predicates(rules) {
-        Some(p) if !crate::RECORD_DERIVATIONS.get() && crate::DATALOG_MAX_DEPTH.get() == 0 => p,
+        Some(p) if crate::DATALOG_MAX_DEPTH.get() == 0 => p,
         _ => {
             forget(rule_set);
             return None;
@@ -476,14 +480,7 @@ impl FullPass {
 }
 
 fn drop_temp(preds: &BTreeSet<i64>) {
-    for p in preds {
-        for prefix in [
-            "_dl_raw", "_dl_in", "_dl_cand", "_dl_nx", "_dl_acc", "_dl_cd", "_dl_ct", "_dl_ctl",
-        ] {
-            Spi::run(&format!("DROP TABLE IF EXISTS {prefix}_{p}"))
-                .unwrap_or_else(|e| pgrx::error!("incremental inference cleanup error: {e}"));
-        }
-    }
+    super::incremental_derivations::drop_temp_tables(preds);
 }
 
 /// The two join settings the rounds turn off, so that a small delta is joined with the
@@ -675,10 +672,7 @@ fn closure_candidates(p: i64, w: i64, full: &str, room: i64) -> Option<i64> {
 /// The incremental pass.  `Some(n)` when it ran (or found nothing to do), `None` when
 /// the full pass has to run.  Nothing is written before it knows which.
 pub(crate) fn try_incremental(rule_set: &str, rules: &[Rule]) -> Option<i64> {
-    if !crate::INFER_INCREMENTAL.get()
-        || crate::RECORD_DERIVATIONS.get()
-        || crate::DATALOG_MAX_DEPTH.get() != 0
-    {
+    if !crate::INFER_INCREMENTAL.get() || crate::DATALOG_MAX_DEPTH.get() != 0 {
         return None;
     }
     let preds = mentioned_predicates(rules)?;
@@ -767,6 +761,8 @@ pub(crate) fn try_incremental(rule_set: &str, rules: &[Rule]) -> Option<i64> {
         ))
         .unwrap_or_else(|e| pgrx::error!("incremental inference: delta fill failed: {e}"));
     }
+
+    let (record_derivs, shared_heads) = super::incremental_derivations::prepare_pass(rules);
 
     let closure_of: Vec<Option<i64>> = rules.iter().map(|r| closure_rule(r, rules)).collect();
     let delta_name = |p: i64| format!("_dl_in_{p}");
@@ -867,6 +863,9 @@ pub(crate) fn try_incremental(rule_set: &str, rules: &[Rule]) -> Option<i64> {
             if !nonempty(&format!("_dl_cand_{h}")) {
                 continue;
             }
+            if record_derivs && shared_heads.contains(h) {
+                super::incremental_derivations::capture_touched(*h);
+            }
             Spi::run(&format!(
                 "WITH ins AS ( \
                    INSERT INTO _dl_acc_{h} (s, o, g) \
@@ -940,18 +939,21 @@ pub(crate) fn try_incremental(rule_set: &str, rules: &[Rule]) -> Option<i64> {
         })
         .unwrap_or_else(|e| pgrx::error!("incremental inference: graph read failed: {e}"));
         touched_graphs.extend(graphs.into_iter().flatten());
-        let text = Spi::get_one::<String>(&format!(
-            "WITH ins AS ( \
-               INSERT INTO _pg_ripple.vp_{h}_delta (s, o, g, source) \
-               SELECT s, o, g, 1 FROM _dl_acc_{h} ON CONFLICT DO NOTHING RETURNING s, o, g, i \
-             ) SELECT concat_ws('|', {FP_AGGREGATES}) FROM ins"
-        ))
-        .unwrap_or_else(|e| pgrx::error!("incremental inference: insert failed: {e}"))
-        .unwrap_or_default();
+        let text = super::incremental_derivations::insert_delta_rows(*h, record_derivs);
         let (fp, max_i, _) = parse_fp(&text);
         let cnt = fp.cnt;
         total_inserted += cnt;
         inserted.insert(*h, (fp, max_i));
+    }
+
+    if record_derivs {
+        let counts: BTreeMap<i64, i64> = inserted.iter().map(|(h, (fp, _))| (*h, fp.cnt)).collect();
+        super::incremental_derivations::record_incremental_derivations(
+            rule_set,
+            rules,
+            &counts,
+            &shared_heads,
+        );
     }
 
     let mut next = marks.clone();

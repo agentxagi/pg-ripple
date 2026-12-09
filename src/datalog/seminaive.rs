@@ -620,9 +620,6 @@ pub fn run_inference(rule_set_name: &str) -> i64 {
         }
     }
     flush_batch(&mut sql_batch, &mut total_derived, &mut inserted_rows);
-    if let Some(full) = full_pass {
-        full.finish(inserted_rows);
-    }
 
     // v0.130.0 PROOF-TREE-02 (VAL-207 option A): record derivation provenance
     // from the plain path too — the production write path (`infer`) gains the
@@ -655,6 +652,10 @@ pub fn run_inference(rule_set_name: &str) -> i64 {
                 &targets_fn,
             );
         }
+    }
+
+    if let Some(full) = full_pass {
+        full.finish(inserted_rows);
     }
 
     // JOURNAL-DATALOG-01: flush mutation journal so CONSTRUCT writeback fires

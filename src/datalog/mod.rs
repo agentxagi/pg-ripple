@@ -44,6 +44,7 @@ pub mod derivations;
 pub mod dred;
 pub mod explain;
 pub mod incremental;
+pub mod incremental_derivations;
 pub mod lattice;
 pub mod magic;
 pub mod nlexplain;
